@@ -107,6 +107,37 @@ struct InteractionTests {
         #expect(release == .single)
     }
 
+    @Test func pinchJitterIsStillATap() {
+        // A quick pinch from a distance carries the object about a centimeter.
+        var arbiter = ObjectTapArbiter()
+        arbiter.pinchBegan(on: house, at: t0, position: .zero, scale: 1)
+        let becameDrag = arbiter.pinchMoved(on: house, position: [0.009, -0.006, 0.004], scale: 1)
+        let release = arbiter.pinchEnded(on: house, at: t0.addingTimeInterval(0.2))
+        #expect(!becameDrag)
+        #expect(release == .single)
+    }
+
+    @Test func fartherObjectsAllowMoreJitter() {
+        // From 2 m away, 3 cm of travel is still well under 1.5°.
+        var arbiter = ObjectTapArbiter()
+        arbiter.pinchBegan(on: house, at: t0, position: [0, 1, -2], scale: 1, viewer: [0, 1, 0])
+        let jitter = arbiter.pinchMoved(on: house, position: [0.03, 1, -2], scale: 1)
+        let move = arbiter.pinchMoved(on: house, position: [0.08, 1, -2], scale: 1)
+        #expect(!jitter)
+        #expect(move)
+    }
+
+    @Test func relaxedDoublePinchIsRecognized() {
+        // Each pinch held a quarter second, half a second apart.
+        var arbiter = ObjectTapArbiter()
+        arbiter.pinchBegan(on: house, at: t0, position: .zero, scale: 1)
+        let first = arbiter.pinchEnded(on: house, at: t0.addingTimeInterval(0.25))
+        arbiter.pinchBegan(on: house, at: t0.addingTimeInterval(0.5), position: .zero, scale: 1)
+        let second = arbiter.pinchEnded(on: house, at: t0.addingTimeInterval(0.75))
+        #expect(first == .single)
+        #expect(second == .double)
+    }
+
     @Test func holdingStillIsAGrabNotATap() {
         var arbiter = ObjectTapArbiter()
         arbiter.pinchBegan(on: house, at: t0, position: .zero, scale: 1)
@@ -142,6 +173,23 @@ struct InteractionTests {
         app.manipulationBegan(on: entity, at: t.addingTimeInterval(0.25))
         app.manipulationEnded(on: entity, at: t.addingTimeInterval(0.33))
         #expect(app.objects.first { $0.id == id }?.recipe.colorName == SampleObjectCatalog.colorNames.first)
+    }
+
+    @Test func aTapDoesNotMoveTheObject() async throws {
+        let app = AppModel()
+        await app.createProject()
+        app.placeCatalogObject(.house)
+        let id = try #require(app.selectedObjectID)
+        let entity = try #require(app.workspace.object(withID: id))
+        let before = entity.position(relativeTo: nil)
+        let t = Date.now
+        app.manipulationBegan(on: entity, at: t)
+        // The pinch's jitter carries the house a few millimeters.
+        entity.position += [0.004, 0.003, 0]
+        app.manipulationUpdated(on: entity)
+        app.manipulationReleased(on: entity, at: t.addingTimeInterval(0.15))
+        app.manipulationEnded(on: entity, at: t.addingTimeInterval(0.4))
+        #expect(simd_distance(entity.position(relativeTo: nil), before) < 1e-5)
     }
 
     // MARK: Scenes and shot labels

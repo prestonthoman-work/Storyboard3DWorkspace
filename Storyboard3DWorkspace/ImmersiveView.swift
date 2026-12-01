@@ -56,6 +56,7 @@ struct ImmersiveView: View {
                 // Letting go hands the object to gravity.
                 content.subscribe(to: ManipulationEvents.WillRelease.self) { event in
                     workspace.setHeld(false, for: event.entity)
+                    appModel.manipulationReleased(on: event.entity)
                 },
                 content.subscribe(to: ManipulationEvents.WillEnd.self) { event in
                     workspace.setHeld(false, for: event.entity)

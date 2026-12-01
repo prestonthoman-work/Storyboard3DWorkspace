@@ -1199,6 +1199,10 @@ class AppModel {
 
     /// Tells taps from grabs. Fed by the scene's manipulation events.
     @ObservationIgnored private var tapArbiter = ObjectTapArbiter()
+    /// Where the pinched object was when the pinch began, so a tap can put it back exactly.
+    @ObservationIgnored private var pinchStart: (object: ObjectID, transform: float4x4)?
+    /// When the fingers let go of the current pinch. The manipulation ends a little later.
+    @ObservationIgnored private var pinchRelease: (object: ObjectID, time: Date)?
 
     /// A tap on an object in the scene: one selects it, a deliberate double-tap also changes
     /// its color. The release of a grab, or a quick re-grab, never counts toward a double-tap.
@@ -1291,7 +1295,12 @@ class AppModel {
         checkpoint()
         selectObject(containing: entity)
         if let object = workspace.object(containing: entity), let id = workspace.objectID(of: object) {
-            tapArbiter.pinchBegan(on: id, at: time, position: object.position(relativeTo: nil), scale: object.scale.x)
+            tapArbiter.pinchBegan(on: id, at: time, position: object.position(relativeTo: nil), scale: object.scale.x,
+                                  viewer: SpatialTrackingService.shared.viewerTransform.map {
+                                      SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z)
+                                  })
+            pinchStart = (id, object.transformMatrix(relativeTo: nil))
+            pinchRelease = nil
         }
         workspace.beginMove(of: entity)
     }
@@ -1308,11 +1317,28 @@ class AppModel {
 
     /// The user let go of an object: it lands on the previewed alignment, if any. A held
     /// object keeps its new place in the hand.
+    /// The fingers let go. The tap is timed from here, not from the end of the manipulation.
+    func manipulationReleased(on entity: Entity, at time: Date = .now) {
+        if let object = workspace.object(containing: entity), let id = workspace.objectID(of: object) {
+            pinchRelease = (id, time)
+        }
+    }
+
     func manipulationEnded(on entity: Entity, at time: Date = .now) {
-        workspace.endMove(of: entity, snapping: isSnappingOn && !isSnappingBypassed)
-        // A quick pinch that didn't move is a tap; a second one soon after changes the color.
-        if let object = workspace.object(containing: entity), let id = workspace.objectID(of: object),
-           let tap = tapArbiter.pinchEnded(on: id, at: time) {
+        // A quick pinch that didn't really move is a tap; a second one soon after changes the color.
+        var tap: ObjectTapArbiter.TapKind?
+        if let object = workspace.object(containing: entity), let id = workspace.objectID(of: object) {
+            let released = pinchRelease.flatMap { $0.object == id ? $0.time : nil } ?? time
+            tap = tapArbiter.pinchEnded(on: id, at: released)
+            // A tap never moves anything: undo the jitter the pinch carried the object through.
+            if tap != nil, let start = pinchStart, start.object == id {
+                object.setTransformMatrix(start.transform, relativeTo: nil)
+            }
+        }
+        pinchStart = nil
+        pinchRelease = nil
+        workspace.endMove(of: entity, snapping: tap == nil && isSnappingOn && !isSnappingBypassed)
+        if let tap, let object = workspace.object(containing: entity) {
             handleTap(tap, on: object)
         }
         guard let object = workspace.object(containing: entity),

@@ -442,10 +442,12 @@ extension SharedStateTests {
             let (lamp, lampEntity) = try addObject(.lamp, to: app, at: [0.1, 0, 0])
             app.putSelectedObject(in: .right, of: character)
 
-            app.manipulationBegan(on: lampEntity)
+            // A small, careful reposition: held too long to be a tap.
+            let start = Date.now
+            app.manipulationBegan(on: lampEntity, at: start)
             lampEntity.position.x += 0.01
             let moved = try center(of: lampEntity)
-            app.manipulationEnded(on: lampEntity)
+            app.manipulationEnded(on: lampEntity, at: start.addingTimeInterval(1))
             HeldProps.attachAll(in: app.workspace.objectsContainer)
             #expect(simd_length(try center(of: lampEntity) - moved) < 1e-4)
 
