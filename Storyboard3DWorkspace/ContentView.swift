@@ -35,6 +35,8 @@ struct ContentView: View {
         .task {
             await appModel.loadDefaultBackgroundIfNeeded()
         }
+        // DEBUG-only screenshot staging; does nothing unless launched with -PCEnabled 1.
+        .presentationCapture()
     }
 }
 
