@@ -23,15 +23,48 @@ class AppModel {
         didSet { capture.isSpaceOpen = immersiveSpaceState == .open }
     }
 
-    var selectedTab: WorkspaceTab = .base {
-        // Leaving the tab a photo was being framed on leaves the camera.
-        didSet { if selectedTab != oldValue { endPhotoWorkflowIfIdle() } }
+    // MARK: Modes
+
+    /// Customize: the detailed editing tools (the set's surface, size and backdrop, adding
+    /// objects, colors and proportions). Off when a project opens, so the workspace starts on
+    /// what matters most: exploring the set, posing characters, the timeline, and photos.
+    /// Customizing never unlocks anything; locks are separate.
+    var isCustomizing = false
+
+    /// The two pages of Customize.
+    enum CustomizeSection: Hashable {
+        case set, objects
     }
 
-    /// The person closed the "next step" guide. Remembered across launches.
-    var isGuideHidden: Bool = UserDefaults.standard.bool(forKey: "isGuideHidden") {
-        didSet { UserDefaults.standard.set(isGuideHidden, forKey: "isGuideHidden") }
+    var customizeSection: CustomizeSection = .objects
+
+    /// Taking a photo: the viewfinder is up and the panel shows the camera. Started by Take
+    /// Photo, ended by Done (or by leaving the workspace).
+    private(set) var isTakingPhoto = false
+
+    /// Take Photo: brings up the viewfinder for the selected shot. If the playhead is between
+    /// shots (or playing), the nearest shot is chosen first, so the photo always has a shot to go to.
+    func beginTakingPhoto() {
+        animator.pause()
+        if animator.selectedKeyframeID == nil, let nearest = animator.timeline.keyframes.min(by: {
+            abs($0.time - animator.playhead) < abs($1.time - animator.playhead)
+        }) {
+            selectKeyframe(nearest)
+        }
+        isTakingPhoto = true
     }
+
+    /// Done: puts the camera away. A countdown is cancelled; a photo that's already developing
+    /// finishes and is kept.
+    func finishTakingPhoto() {
+        cancelCapture()
+        isTakingPhoto = false
+        endPhotoWorkflowIfIdle()
+    }
+
+    /// The launch logo plays once each time the app is opened, not each time the projects
+    /// screen comes back.
+    var hasPlayedLaunchLogo = false
 
     /// Faint ghosts of the previous keyframe while editing one. Remembered across launches.
     var showsOnionSkin: Bool = UserDefaults.standard.object(forKey: "showsOnionSkin") as? Bool ?? true {
@@ -183,7 +216,8 @@ class AppModel {
         }
     }
 
-    /// Starts a project from a ready-made set. Animated starters come with two keyframes.
+    /// Starts a project from a ready-made set. Animated starters come with keyframes; the
+    /// prepared demo also comes with its characters posed shot by shot and its props locked.
     /// The set-up isn't undoable: undo starts from the finished starter.
     /// Returns false if the project couldn't be created.
     @discardableResult
@@ -193,6 +227,7 @@ class AppModel {
 
         applyBaseTemplate(starter.template)
         var placed: [(StarterScene.Placement, Entity)] = []
+        var props: [ObjectID] = []
         for placement in starter.placements {
             placeCatalogObject(placement.kind, color: placement.color, name: placement.name)
             guard let id = selectedObjectID, let object = workspace.object(withID: id) else { continue }
@@ -200,11 +235,51 @@ class AppModel {
             object.orientation = simd_quatf(angle: placement.yawDegrees * .pi / 180, axis: [0, 1, 0])
             ObjectGravitySystem.keepAboveSurface(object)
             placed.append((placement, object))
+            props.append(id)
+        }
+
+        // The cast, posed for the first shot.
+        var cast: [(StarterScene.CastMember, ObjectID, Entity)] = []
+        for member in starter.cast {
+            placeCharacter(member.kind)
+            guard let id = selectedObjectID, let object = workspace.object(withID: id) else { continue }
+            if let color = member.color { recolorSelectedObject(color) }
+            renameObject(id, to: member.name)
+            cast.append((member, id, object))
+        }
+        func pose(forShot shot: Int) {
+            for (member, _, object) in cast where member.beats.indices.contains(shot) {
+                let beat = member.beats[shot]
+                object.position = [beat.x, 0, beat.z]
+                object.orientation = simd_quatf(angle: beat.yawDegrees * .pi / 180, axis: [0, 1, 0])
+                _ = poseEditor.setPose(beat.pose.pose, on: object)
+                ObjectGravitySystem.keepAboveSurface(object)
+            }
+        }
+        for (member, id, object) in cast {
+            if let name = member.looksAt, let target = cast.first(where: { $0.0.name == name }) {
+                lookTargets[id] = target.1
+                applyLookTarget(to: object, id: id)
+            }
+            if member.walks { animator.walkers.insert(id) }
         }
         selectObject(nil)
         objectNote = nil
 
-        if starter.isAnimated {
+        if !starter.shots.isEmpty {
+            for (index, shot) in starter.shots.enumerated() {
+                pose(forShot: index)
+                LookTracking.aimAll(in: workspace.objectsContainer)
+                let keyframe = animator.addKeyframe()
+                animator.setShotType(shot.shotType, for: keyframe.id)
+                animator.setNote(shot.note, for: keyframe.id)
+                if shot.time > keyframe.time { _ = animator.retimeKeyframe(keyframe.id, to: shot.time) }
+            }
+            if let first = animator.timeline.keyframes.first {
+                if let title = starter.sceneTitle { animator.setSceneTitle(title, forSceneContaining: first.id) }
+                animator.select(first)
+            }
+        } else if starter.isAnimated {
             animator.addKeyframe()
             animator.setShotType(.establishing, for: animator.selectedKeyframeID!)
             for (placement, object) in placed {
@@ -214,12 +289,46 @@ class AppModel {
             animator.addKeyframe()
             animator.setShotType(.wide, for: animator.selectedKeyframeID!)
         }
+        if starter.locksProps {
+            lockedObjectIDs = Set(props)
+            applyLocks()
+        }
         autoSaveTask?.cancel()
         autoSaveTask = nil
         undoStack.removeAll()
         redoStack.removeAll()
+        isCustomizing = false
+        if starter.isPrepared, let id = currentProject?.id {
+            renameProject(id, to: starter.name)
+        }
+        documentChanged()
         saveNow()
         refreshProjects()
+        scheduleKeyframePreviews()
+        return true
+    }
+
+    /// The prepared demo project, if one has been made on this device.
+    var demoProject: ProjectStore.Info? {
+        guard let id = UserDefaults.standard.string(forKey: Self.demoProjectKey).flatMap(UUID.init(uuidString:)) else { return nil }
+        return projects.first { $0.id == id }
+    }
+
+    private static let demoProjectKey = "demoProjectID"
+
+    /// Opens the prepared demo, making it first if it doesn't exist yet (or `fresh` is set,
+    /// which replaces the old one with a new copy). Returns false if it couldn't be opened.
+    @discardableResult
+    func openDemo(fresh: Bool = false) async -> Bool {
+        if let existing = demoProject {
+            if !fresh { return await openProject(existing) }
+            if currentProject?.id == existing.id {
+                guard saveNow() else { return false }
+            }
+            deleteProject(existing.id)
+        }
+        guard await createProject(from: .walkHome), let id = currentProject?.id else { return false }
+        UserDefaults.standard.set(id.uuidString, forKey: Self.demoProjectKey)
         return true
     }
 
@@ -306,7 +415,8 @@ class AppModel {
 
         resetToEmptyProject()
         currentProject = info
-        selectedTab = .base
+        isCustomizing = false
+        isTakingPhoto = false
         saveError = nil
 
         var restoredBackdrop: BackdropImage?
@@ -348,9 +458,12 @@ class AppModel {
         }
         hasUnsavedChanges = false
         refreshProjects()
-        // Pick up where the project left off: an empty set starts at the base, otherwise
-        // at whichever step the guide says is next.
-        selectedTab = objects.isEmpty ? .base : workflowStep.tab
+        // An empty set has nothing to explore yet, so it opens ready to build.
+        if objects.isEmpty {
+            isCustomizing = true
+            customizeSection = .objects
+        }
+        scheduleKeyframePreviews()
         return true
     }
 
@@ -371,6 +484,7 @@ class AppModel {
 
     private func resetToEmptyProject() {
         isBaseConfirmed = false
+        keyframePreviews.reset()
         restore(.empty)
         photos.reset()
         undoStack.removeAll()
@@ -417,6 +531,7 @@ class AppModel {
 
     func workspaceDidClose() {
         SceneFeedback.isEnabled = false
+        isTakingPhoto = false
         backdropVisibility.photoWorkflowEnded()
         refreshBackdropVisibility(animated: false)
         Task { await workspace.setLightingPreview(nil, camera: viewerCamera()) }
@@ -467,7 +582,7 @@ class AppModel {
 
     /// Sizes the base to fit within the table's shorter side, leaving a margin at the edges.
     func fitBaseToTable() {
-        guard let table = tableAnchoring.anchoredTableSize else { return }
+        guard !isSceneLocked, let table = tableAnchoring.anchoredTableSize else { return }
         checkpoint()
         let fitted = Double(min(table.width, table.depth)) * 100 * 0.9
         let stepped = (fitted / BaseSizeLimits.step).rounded(.down) * BaseSizeLimits.step
@@ -482,10 +597,11 @@ class AppModel {
     private(set) var baseError: String?
 
     var canGenerateBase: Bool {
-        !isGeneratingBase && !basePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isSceneLocked && !isGeneratingBase && !basePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func applyBaseTemplate(_ template: BaseTemplate) {
+        guard !isSceneLocked else { return }
         checkpoint()
         workspace.setBase(BaseTemplateBuilder.make(template), size: baseMeters)
         base = BaseSummary(name: template.name, origin: .template(template))
@@ -530,10 +646,11 @@ class AppModel {
     /// panel scrolls to it and clears this.
     var objectToReveal: ObjectID?
 
-    /// From the toolbar over an object in the scene: open the Objects tab at its row.
+    /// From the toolbar over an object in the scene: open Customize at the object's row.
     func showSelectedObjectInPanel() {
         guard let id = selectedObjectID else { return }
-        selectedTab = .objects
+        isCustomizing = true
+        customizeSection = .objects
         objectToReveal = id
     }
     var objectPrompt = ""
@@ -558,7 +675,7 @@ class AppModel {
     var selectedObject: ObjectSummary? { objects.first { $0.id == selectedObjectID } }
 
     var canGenerateObject: Bool {
-        !isGeneratingObject && !objectPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canAddObjects && !isGeneratingObject && !objectPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func generateObject() async {
@@ -583,6 +700,7 @@ class AppModel {
 
     /// Places a built-in object straight from the library tray.
     func placeCatalogObject(_ kind: SampleObjectCatalog.Kind, color: String? = nil, name: String? = nil) {
+        guard canAddObjects else { return }
         animator.pause()
         objectError = nil
         let recipe = ModelRecipe.sampleObject(kind: kind.rawValue, color: color)
@@ -595,12 +713,12 @@ class AppModel {
     // Imported models
 
     private(set) var isImportingModel = false
-    var canImportModel: Bool { currentProject != nil && !isImportingModel }
+    var canImportModel: Bool { canAddObjects && currentProject != nil && !isImportingModel }
 
     /// Copies a USDZ file into the project and places it, fitted to the size of the built-in
     /// objects. It moves and resizes as a whole; only built-in characters can be posed.
     func importModel(from url: URL) async {
-        guard let project = currentProject, !isImportingModel else { return }
+        guard canAddObjects, let project = currentProject, !isImportingModel else { return }
         animator.pause()
         objectError = nil
         objectNote = nil
@@ -646,6 +764,7 @@ class AppModel {
 
     /// Places a built-in poseable character.
     func placeCharacter(_ kind: CharacterKind) {
+        guard canAddObjects else { return }
         animator.pause()
         objectError = nil
         let recipe = ModelRecipe.character(kind: kind.rawValue, color: nil, proportions: kind.proportions)
@@ -707,27 +826,28 @@ class AppModel {
     /// Runs a pose edit on the selected character; if it changed the pose, the latest export
     /// is out of date.
     private func editSelectedPose(_ edit: (Entity) -> Bool) {
-        guard let object = selectedCharacterEntity, edit(object) else { return }
+        guard !isSelectedObjectProtected, let object = selectedCharacterEntity, edit(object) else { return }
         exports.invalidate()
     }
 
     /// Sets one joint angle on the selected character, live (wrap in begin/endPoseChange).
     /// The part stops where it would sink into the body.
     func setJointAngle(_ value: Float, axis: JointAxis, of joint: Joint) {
+        guard !isSelectedObjectProtected else { return }
         stopLookingIfPosing(joint)
         editSelectedPose { poseEditor.setJointAngle(value, axis: axis, of: joint, on: $0) }
     }
 
     /// Steps one joint angle by a fixed amount, as its own undo step.
     func nudgeJoint(_ joint: Joint, axis: JointAxis, by delta: Float) {
-        guard let pose = selectedCharacterPose else { return }
+        guard allowsEditing(selectedObjectID), let pose = selectedCharacterPose else { return }
         beginPoseChange()
         setJointAngle(pose[joint][axis] + delta, axis: axis, of: joint)
         endPoseChange()
     }
 
     func resetJoint(_ joint: Joint) {
-        guard var pose = selectedCharacterPose, !pose[joint].isZero else { return }
+        guard allowsEditing(selectedObjectID), var pose = selectedCharacterPose, !pose[joint].isZero else { return }
         pose[joint] = .zero
         beginPoseChange()
         stopLookingIfPosing(joint)
@@ -748,7 +868,7 @@ class AppModel {
 
     /// Replaces the selected character's pose, keeping its place in the scene and size.
     func applyPose(_ pose: CharacterPose) {
-        guard let current = selectedCharacterPose, !current.matches(pose, tolerance: 0.01) else { return }
+        guard allowsEditing(selectedObjectID), let current = selectedCharacterPose, !current.matches(pose, tolerance: 0.01) else { return }
         beginPoseChange()
         editSelectedPose { poseEditor.setPose(pose, on: $0) }
         endPoseChange()
@@ -756,7 +876,7 @@ class AppModel {
 
     /// Changes one of the selected character's hands: open, fist, pointing, and so on.
     func setHandShape(_ shape: HandShape, for hand: Hand) {
-        guard var pose = selectedCharacterPose, pose[hand] != shape else { return }
+        guard allowsEditing(selectedObjectID), var pose = selectedCharacterPose, pose[hand] != shape else { return }
         pose[hand] = shape
         beginPoseChange()
         editSelectedPose { poseEditor.setPose(pose, on: $0) }
@@ -796,7 +916,7 @@ class AppModel {
     /// editing, playback, and renders, until `stopLookingSelectedCharacter()` or the head is
     /// posed by hand. One undo step.
     func lookSelectedCharacter(at targetID: ObjectID) {
-        guard let id = selectedObjectID, targetID != id, let object = selectedCharacterEntity,
+        guard let id = selectedObjectID, targetID != id, allowsEditing(id), let object = selectedCharacterEntity,
               let target = workspace.object(withID: targetID), let point = LookTracking.point(of: target) else { return }
         poseNote = nil
         beginPoseChange()
@@ -816,7 +936,8 @@ class AppModel {
     var selectedCharacterWalks: Bool {
         get { selectedObjectID.map { animator.walkers.contains($0) } ?? false }
         set {
-            guard let id = selectedObjectID, isSelectedObjectCharacter, newValue != selectedCharacterWalks else { return }
+            guard let id = selectedObjectID, isSelectedObjectCharacter, newValue != selectedCharacterWalks,
+                  allowsEditing(id) else { return }
             checkpoint()
             if newValue { animator.walkers.insert(id) } else { animator.walkers.remove(id) }
             exports.invalidate()
@@ -826,7 +947,8 @@ class AppModel {
 
     /// The selected character stops following its target; its head stays where it is.
     func stopLookingSelectedCharacter() {
-        guard let id = selectedObjectID, lookTargets[id] != nil, let object = selectedCharacterEntity else { return }
+        guard let id = selectedObjectID, lookTargets[id] != nil, allowsEditing(id),
+              let object = selectedCharacterEntity else { return }
         checkpoint()
         lookTargets[id] = nil
         applyLookTarget(to: object, id: id)
@@ -857,7 +979,7 @@ class AppModel {
     /// One undo step. If the object can't be leaned on that way, nothing changes and
     /// `poseNote` says why.
     func leanSelectedCharacter(on supportID: ObjectID, with part: LeanPart) {
-        guard let object = selectedCharacterEntity, let support = workspace.object(withID: supportID),
+        guard allowsEditing(selectedObjectID), let object = selectedCharacterEntity, let support = workspace.object(withID: supportID),
               let supportName = objects.first(where: { $0.id == supportID })?.name else { return }
         poseNote = nil
         beginPoseChange()
@@ -892,7 +1014,8 @@ class AppModel {
     /// The selected character and another hold hands: the hands nearest each other meet
     /// between them, and the other steps closer if needed. One undo step.
     func holdHands(with otherID: ObjectID) {
-        guard let object = selectedCharacterEntity, let other = workspace.object(withID: otherID),
+        guard allowsEditing(selectedObjectID), allowsEditing(otherID), let object = selectedCharacterEntity,
+              let other = workspace.object(withID: otherID),
               other.components.has(CharacterPoseComponent.self) else { return }
         poseNote = nil
         beginPoseChange()
@@ -910,7 +1033,8 @@ class AppModel {
     /// Sits the selected character on an object: sitting pose, legs bent to the seat's
     /// height, moved so its hips are on top. One undo step.
     func sitSelectedCharacter(on seatID: ObjectID) {
-        guard let object = selectedCharacterEntity, let seat = workspace.object(withID: seatID) else { return }
+        guard allowsEditing(selectedObjectID), let object = selectedCharacterEntity,
+              let seat = workspace.object(withID: seatID) else { return }
         poseNote = nil
         beginPoseChange()
         let result = poseEditor.sit(object, on: seat, sittingPose: PosePreset.sitting.pose)
@@ -939,13 +1063,15 @@ class AppModel {
 
     /// Call when a proportion slider is first touched, so one drag is one undo step.
     func beginProportionsChange() {
+        guard !isSelectedObjectProtected else { return }
         animator.pause()
         checkpoint()
     }
 
     /// Reshapes the selected character, live. Its pose, place, and keyframes are kept.
     func setSelectedCharacterProportions(_ proportions: CharacterProportions) {
-        guard let summary = selectedObject, case .character(let kind, let color, let current) = summary.recipe,
+        guard let summary = selectedObject, !isProtected(summary.id),
+              case .character(let kind, let color, let current) = summary.recipe,
               let object = workspace.object(withID: summary.id) else { return }
         let proportions = proportions.clamped
         guard proportions != current else { return }
@@ -990,6 +1116,7 @@ class AppModel {
     /// Swings a joint to follow a drag: `from` and `to` are the drag's start and current
     /// directions from the joint, in its parent's space. End with `endPoseDrag()`.
     func swingJoint(_ joint: Joint, from: SIMD3<Float>, to: SIMD3<Float>) {
+        guard !isSelectedObjectProtected else { return }
         stopLookingIfPosing(joint)
         editSelectedPose { poseEditor.swingJoint(joint, from: from, to: to, on: $0, beginning: beginPoseChange) }
     }
@@ -1077,7 +1204,7 @@ class AppModel {
     }
 
     func duplicateSelectedObject() {
-        guard let summary = selectedObject, let object = workspace.object(withID: summary.id) else { return }
+        guard canAddObjects, let summary = selectedObject, let object = workspace.object(withID: summary.id) else { return }
         animator.pause()
         checkpoint()
         let id = ObjectID()
@@ -1094,7 +1221,7 @@ class AppModel {
     }
 
     func deleteSelectedObject() {
-        guard let id = selectedObjectID, let object = workspace.object(withID: id) else { return }
+        guard allowsEditing(selectedObjectID), let id = selectedObjectID, let object = workspace.object(withID: id) else { return }
         animator.pause()
         checkpoint()
         workspace.remove(object, animated: true)
@@ -1115,12 +1242,12 @@ class AppModel {
         documentChanged()
     }
 
-    var canRecolorSelectedObject: Bool { selectedObject?.recipe.canRecolor ?? false }
+    var canRecolorSelectedObject: Bool { (selectedObject?.recipe.canRecolor ?? false) && !isSelectedObjectProtected }
 
     /// Recolors the selected object in place. Its name follows if it still has the
     /// automatic name (such as "Red House"); a custom name is kept.
     func recolorSelectedObject(_ color: String?) {
-        guard let summary = selectedObject, summary.recipe.canRecolor,
+        guard let summary = selectedObject, summary.recipe.canRecolor, allowsEditing(summary.id),
               summary.recipe.colorName != color,
               let object = workspace.object(withID: summary.id)
         else { return }
@@ -1142,7 +1269,7 @@ class AppModel {
     /// Replaces the selected object with whatever the prompt describes, keeping its
     /// position, size, rotation, and keyframes.
     func replaceSelectedObject() async {
-        guard canGenerateObject, let summary = selectedObject else { return }
+        guard canGenerateObject, let summary = selectedObject, allowsEditing(summary.id) else { return }
         let prompt = objectPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         animator.pause()
         isGeneratingObject = true
@@ -1191,6 +1318,14 @@ class AppModel {
         workspace.showSelection(on: id.flatMap { workspace.object(withID: $0) })
     }
 
+    /// Locks aren't part of what undo compares: an undo step is recorded only for real edits.
+    private func withoutLocks(_ state: ProjectState) -> ProjectState {
+        var state = state
+        state.isSceneLocked = nil
+        for index in state.objects.indices { state.objects[index].isLocked = nil }
+        return state
+    }
+
     func selectObject(containing entity: Entity) {
         if let object = workspace.object(containing: entity) {
             selectObject(workspace.objectID(of: object))
@@ -1224,7 +1359,8 @@ class AppModel {
     /// (imported models) are just selected.
     func cycleColor(ofObjectContaining entity: Entity) {
         selectObject(containing: entity)
-        guard let summary = selectedObject, summary.recipe.canRecolor else { return }
+        // Recoloring is a Customize edit; outside it a double-tap just selects.
+        guard isCustomizing, let summary = selectedObject, summary.recipe.canRecolor, !isProtected(summary.id) else { return }
         recolorSelectedObject(Self.nextColor(after: summary.recipe.colorName))
     }
 
@@ -1252,6 +1388,7 @@ class AppModel {
 
     /// A selection handle moved to `point` (world space).
     func dragHandle(_ handle: Entity, to point: SIMD3<Float>) {
+        guard !isSelectedObjectProtected else { return }
         if workspace.dragHandle(handle, to: point, snapping: isRotationSnappingOn && !isSnappingBypassed) != nil {
             animator.pause()
             checkpoint()
@@ -1263,7 +1400,38 @@ class AppModel {
         if workspace.dragTurntable(to: point) {
             animator.pause()
             checkpoint()
+            hasSpunBase = true
         }
+        baseTurnedAt = .now
+    }
+
+    /// When the base was last spun by hand, so its angle readout shows while it turns.
+    private(set) var baseTurnedAt: Date?
+    /// The base has been spun since the app opened, so its hint can step aside.
+    private(set) var hasSpunBase = false
+
+    // Pose Studio stage
+
+    /// How far the Pose Studio's stage is turned, in degrees from the character's front
+    /// (0..<360), and when it last moved.
+    private(set) var poseStudioAngle: Double = 0
+    private(set) var poseStudioTurnedAt: Date?
+    /// The stage has been turned since the app opened, so its hint can step aside.
+    private(set) var hasTurnedPoseStudio = false
+
+    /// Turns the Pose Studio's stage (only the view; the character keeps its place in the scene).
+    func turnPoseStudio(to radians: Float) {
+        poseStudio.viewAngle = radians
+        poseStudioAngle = Self.dialDegrees(radians)
+        poseStudioTurnedAt = .now
+        hasTurnedPoseStudio = true
+    }
+
+    /// An angle in radians as whole degrees, 0..<360.
+    static func dialDegrees(_ radians: Float) -> Double {
+        let degrees = (Double(radians) * 180 / .pi).rounded()
+        let wrapped = degrees.truncatingRemainder(dividingBy: 360)
+        return wrapped < 0 ? wrapped + 360 : (wrapped == 360 ? 0 : wrapped)
     }
 
     /// A pinch on the base's move handle moved to `point` (world space): slide the set.
@@ -1280,6 +1448,7 @@ class AppModel {
 
     func endTurntableDrag() {
         workspace.endTurntableDrag()
+        baseTurnedAt = .now
         // Saves once any coasting stops.
         sceneEdited()
     }
@@ -1291,6 +1460,10 @@ class AppModel {
 
     /// The user grabbed an object: stop playback so it doesn't fight their hands.
     func manipulationBegan(on entity: Entity, at time: Date = .now) {
+        if let object = workspace.object(containing: entity), let id = workspace.objectID(of: object), isProtected(id) {
+            protectedObjectTouched(entity)
+            return
+        }
         animator.pause()
         checkpoint()
         selectObject(containing: entity)
@@ -1367,6 +1540,7 @@ class AppModel {
     /// pose and keyframe until it's let go.
     func putSelectedObject(in hand: Hand, of characterID: ObjectID) {
         guard let summary = selectedObject, summary.recipe.characterKind == nil, summary.id != characterID,
+              allowsEditing(summary.id), allowsEditing(characterID),
               let prop = workspace.object(withID: summary.id), let character = workspace.object(withID: characterID),
               let rig = CharacterBuilder.rig(in: character), let wrist = CharacterBuilder.joints(in: rig)[hand.wrist]
         else { return }
@@ -1383,7 +1557,7 @@ class AppModel {
 
     /// The selected object leaves the hand holding it and drops to whatever is below.
     func letGoOfSelectedObject() {
-        guard let id = selectedObjectID, holds[id] != nil, let prop = workspace.object(withID: id) else { return }
+        guard let id = selectedObjectID, holds[id] != nil, allowsEditing(id), let prop = workspace.object(withID: id) else { return }
         animator.pause()
         checkpoint()
         if let hold = holds[id] {
@@ -1396,6 +1570,95 @@ class AppModel {
         sceneEdited()
     }
 
+    // MARK: Locks
+
+    /// Lock Scene: protects every object from being moved, turned, resized, recolored, posed,
+    /// or deleted, and stops objects being added. Spinning the base, the timeline, playback,
+    /// selecting things to look at them, and photos all still work. Saved with the project.
+    private(set) var isSceneLocked = false
+
+    /// Objects locked on their own (Lock Object). Kept when the scene lock goes on and off.
+    /// Saved with the project.
+    private(set) var lockedObjectIDs: Set<ObjectID> = []
+
+    /// Goes up each time something locked is grabbed or edited, so the interface can point
+    /// at the lock and the way to undo it.
+    private(set) var lockNudge = 0
+
+    /// The object locked on its own.
+    func isObjectLocked(_ id: ObjectID) -> Bool { lockedObjectIDs.contains(id) }
+
+    /// Can't be edited right now: locked on its own, or the whole scene is.
+    func isProtected(_ id: ObjectID) -> Bool { isSceneLocked || lockedObjectIDs.contains(id) }
+
+    var isSelectedObjectProtected: Bool { selectedObjectID.map(isProtected) ?? false }
+
+    /// The selected object can be changed.
+    var canEditSelectedObject: Bool { selectedObjectID != nil && !isSelectedObjectProtected }
+
+    func setSceneLocked(_ locked: Bool) {
+        guard locked != isSceneLocked else { return }
+        if locked { flushAutoSave() }
+        isSceneLocked = locked
+        applyLocks()
+        documentChanged()
+    }
+
+    func toggleSceneLock() { setSceneLocked(!isSceneLocked) }
+
+    /// Locks or unlocks one object. Its lock is kept whatever the scene lock does.
+    func setObjectLocked(_ id: ObjectID, _ locked: Bool) {
+        guard objects.contains(where: { $0.id == id }), locked != lockedObjectIDs.contains(id) else { return }
+        if locked {
+            flushAutoSave()
+            lockedObjectIDs.insert(id)
+        } else {
+            lockedObjectIDs.remove(id)
+        }
+        applyLocks()
+        documentChanged()
+    }
+
+    func toggleSelectedObjectLock() {
+        guard let id = selectedObjectID else { return }
+        setObjectLocked(id, !isObjectLocked(id))
+    }
+
+    /// Someone tried to grab or change something protected: select it so its lock (and the
+    /// way to unlock it) shows, and nudge the interface.
+    func protectedObjectTouched(_ entity: Entity) {
+        guard let object = workspace.object(containing: entity), let id = workspace.objectID(of: object),
+              isProtected(id) else { return }
+        if selectedObjectID != id { selectObject(id) }
+        lockNudge += 1
+        SoundEffects.play(.tick, on: object, gain: -18, pitchVariation: 0)
+    }
+
+    /// Points at the lock without changing anything (an edit was tried on something locked).
+    func nudgeLock() {
+        lockNudge += 1
+    }
+
+    /// Returns true if the object can be edited; otherwise nudges the lock and returns false.
+    private func allowsEditing(_ id: ObjectID?) -> Bool {
+        guard let id else { return false }
+        guard isProtected(id) else { return true }
+        lockNudge += 1
+        return false
+    }
+
+    /// Adding objects is editing the scene, so it waits for the scene to be unlocked.
+    var canAddObjects: Bool { !isSceneLocked }
+
+    /// Makes every object's interaction match its lock: protected objects can still be
+    /// selected for a look, but not grabbed.
+    private func applyLocks() {
+        for object in workspace.objects {
+            guard let id = workspace.objectID(of: object) else { continue }
+            workspace.setLocked(isProtected(id), on: object)
+        }
+        workspace.showSelection(on: selectedObjectID.flatMap { workspace.object(withID: $0) })
+    }
 
     // MARK: Background
 
@@ -1544,13 +1807,11 @@ class AppModel {
         capture.viewerCamera()
     }
 
-    /// The viewfinder shows whenever a photo can be lined up: on the Photos tab, on the
-    /// Animate tab while a keyframe is selected, and during any countdown.
+    /// The viewfinder shows while taking a photo, and during any countdown. The rest of the
+    /// time the view stays clear for exploring the set.
     var isViewfinderVisible: Bool {
         guard immersiveSpaceState == .open else { return false }
-        return selectedTab == .photos
-            || (selectedTab == .animate && animator.selectedKeyframe != nil)
-            || captureCountdown != nil
+        return isTakingPhoto || captureCountdown != nil
     }
 
     var canCapture: Bool {
@@ -1668,6 +1929,9 @@ class AppModel {
             refreshBackdropVisibility()
             selectedLibraryPhotoID = photo.id
             if let target {
+                // The newest photo becomes the shot's picture in the storyboard; earlier ones stay
+                // with the shot and can be chosen again.
+                photos.setPrimary(photo)
                 focusedKeyframePhotoID = photo.id
                 capture.status = .attached(keyframeNumber: target.number)
             } else {
@@ -1724,6 +1988,8 @@ class AppModel {
 
     /// A short message after a keyframe's photos were detached by a change.
     private(set) var keyframeNotice: String?
+    /// The shot an edit was last saved into, and when, so the timeline can confirm it.
+    private(set) var lastShotUpdate: (id: Keyframe.ID, at: Date)?
     @ObservationIgnored private var autoSaveTask: Task<Void, Never>?
 
     /// Call after any edit to the scene. Once held or falling objects settle, the
@@ -1751,9 +2017,10 @@ class AppModel {
     private func autoSaveSelectedKeyframe() {
         let wasOnKeyframe = animator.selectedKeyframeID != nil
         guard let changed = animator.saveSceneToSelectedKeyframe() else { return }
+        lastShotUpdate = (changed, .now)
         if !wasOnKeyframe, let keyframe = animator.timeline.keyframe(changed),
            let number = animator.number(of: changed) {
-            keyframeNotice = "Added keyframe \(number) at \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) s to hold your change."
+            keyframeNotice = "Added shot \(shotCode(number: number)) at \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) s to hold your change."
             exports.invalidate()
         }
         keyframesChanged([changed])
@@ -1766,7 +2033,7 @@ class AppModel {
         let (jobs, detached) = photoSync.prepare(keyframeIDs, timeline: animator.timeline, canRender: background != nil)
         for (keyframe, count) in detached {
             if let number = animator.number(of: keyframe) {
-                keyframeNotice = "Keyframe \(number) changed, so its \(count == 1 ? "photo was" : "\(count) photos were") moved to the library."
+                keyframeNotice = "Shot \(shotCode(number: number)) changed, so its \(count == 1 ? "photo no longer matches and was set aside" : "\(count) photos no longer match and were set aside")."
             }
         }
         if !detached.isEmpty {
@@ -1912,10 +2179,6 @@ class AppModel {
         documentChanged()
     }
 
-    /// Which view the storyboard window shows.
-    enum StoryboardMode: Hashable { case storyboard, library }
-    var storyboardMode: StoryboardMode = .storyboard
-
     func setPrimaryPhoto(_ photo: CapturedPhoto) {
         checkpoint()
         photos.setPrimary(photo)
@@ -1937,6 +2200,31 @@ class AppModel {
         autoSaveSelectedKeyframe()
         // The cancelled task would have marked the project changed; do it here instead.
         documentChanged()
+    }
+
+    // MARK: Shot previews
+
+    /// A picture of every shot from a fixed view, for shots that don't have a photo yet.
+    let keyframePreviews = KeyframePreviews()
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+
+    /// What the storyboard shows for a shot: its photo, else its preview.
+    func storyboardImage(for id: Keyframe.ID) -> (image: UIImage, isPhoto: Bool)? {
+        if let photo = photos.primaryPhoto(for: id) { return (photo.thumbnail, true) }
+        return keyframePreviews.image(for: id).map { ($0, false) }
+    }
+
+    /// Re-renders out-of-date shot previews once edits pause.
+    func scheduleKeyframePreviews() {
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let self, !Task.isCancelled, let background = self.background else { return }
+            self.keyframePreviews.refresh(
+                timeline: self.animator.timeline, workspace: self.workspace, background: background.image,
+                appearance: self.objects.map(\.recipe), base: self.baseRecipe, baseDiameter: self.baseWidth,
+                isBusy: { [weak self] in self?.capture.isBusy ?? false || self?.animator.isPlaying ?? false })
+        }
     }
 
     // MARK: Export
@@ -2083,7 +2371,7 @@ class AppModel {
         // A pending auto-save belongs to the previous edit; finish it first.
         flushAutoSave()
         let state = currentState()
-        if undoStack.last != state {
+        if undoStack.last.map(withoutLocks) != withoutLocks(state) {
             undoStack.append(state)
             if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
         }
@@ -2094,7 +2382,7 @@ class AppModel {
         flushAutoSave()
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(currentState())
-        restore(previous)
+        restore(previous, restoresLocks: false)
         documentChanged()
     }
 
@@ -2102,7 +2390,7 @@ class AppModel {
         flushAutoSave()
         guard let next = redoStack.popLast() else { return }
         undoStack.append(currentState())
-        restore(next)
+        restore(next, restoresLocks: false)
         documentChanged()
     }
 
@@ -2116,7 +2404,8 @@ class AppModel {
                                        recipe: summary.recipe, transform: CodableTransform(entity.transform),
                                        isVisible: entity.isEnabled, characterPose: workspace.characterPose(of: entity),
                                        hold: workspace.hold(of: entity), lookTarget: lookTargets[summary.id],
-                                       walks: animator.walkers.contains(summary.id) ? true : nil)
+                                       walks: animator.walkers.contains(summary.id) ? true : nil,
+                                       isLocked: lockedObjectIDs.contains(summary.id) ? true : nil)
         }
         let generatedBy: ModelSource? = if case .generated(let source) = base.origin { source } else { nil }
 
@@ -2130,12 +2419,15 @@ class AppModel {
                 .init(id: $0.id, takenAt: $0.takenAt, lens: $0.lens, assignment: $0.assignment,
                       camera: $0.camera, lighting: $0.lighting, backdropPose: $0.backdropPose, look: $0.look)
             },
-            primaryPhotoIDs: photos.primaryPhotoIDs
+            primaryPhotoIDs: photos.primaryPhotoIDs,
+            isSceneLocked: isSceneLocked ? true : nil
         )
     }
 
     /// Makes the scene, keyframes, and photo library match a snapshot.
-    private func restore(_ state: ProjectState) {
+    /// - Parameter restoresLocks: Take the snapshot's locks too (opening a project). Undo and
+    ///   redo leave locks as they are: locking isn't an edit, so it isn't undone.
+    private func restore(_ state: ProjectState, restoresLocks: Bool = true) {
         isRestoring = true
         defer { isRestoring = false }
 
@@ -2194,6 +2486,11 @@ class AppModel {
                 applyLookTarget(to: entity, id: summary.id)
             }
         }
+        if restoresLocks {
+            isSceneLocked = state.isSceneLocked ?? false
+            lockedObjectIDs = Set(state.objects.filter { $0.isLocked == true }.map(\.id))
+        }
+        applyLocks()
         let stillSelected = selectedObjectID.flatMap { workspace.object(withID: $0) } != nil
         selectObject(stillSelected ? selectedObjectID : nil)
 
@@ -2221,6 +2518,7 @@ class AppModel {
     /// Call after any change worth keeping. Saves shortly after edits stop.
     private func documentChanged() {
         guard !isRestoring else { return }
+        scheduleKeyframePreviews()
         hasUnsavedChanges = true
         saveTask?.cancel()
         saveTask = Task { [weak self] in

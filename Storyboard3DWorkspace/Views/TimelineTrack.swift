@@ -215,7 +215,7 @@ struct TimelineTrack: View {
     }
 }
 
-/// Play, step between keyframes, loop, and where the playhead is.
+/// Step between shots, and where the playhead is. Play is in the storyboard's header.
 struct KeyframeTransport: View {
     @Environment(AppModel.self) private var appModel
     var showsShortcuts = false
@@ -223,38 +223,20 @@ struct KeyframeTransport: View {
     private var animator: KeyframeAnimator { appModel.animator }
 
     var body: some View {
-        @Bindable var animator = appModel.animator
-        @Bindable var appModel = appModel
-
         HStack(spacing: 10) {
-            Button("Previous Keyframe", systemImage: "backward.end.fill") {
+            Button("Previous Shot", systemImage: "backward.end.fill") {
                 appModel.stepKeyframe(forward: false)
             }
             .disabled(!animator.canStepBackward)
-            .help("Go to the previous keyframe")
+            .help("Go to the previous shot")
             .modifier(Shortcut(enabled: showsShortcuts, key: .leftArrow))
 
-            Button(animator.isPlaying ? "Pause" : "Play",
-                   systemImage: animator.isPlaying ? "pause.fill" : "play.fill") {
-                animator.togglePlayback()
-            }
-            .disabled(!animator.timeline.canPlay)
-            .help("Play the animation. Needs at least two keyframes.")
-            .modifier(Shortcut(enabled: showsShortcuts, key: .space))
-
-            Button("Next Keyframe", systemImage: "forward.end.fill") {
+            Button("Next Shot", systemImage: "forward.end.fill") {
                 appModel.stepKeyframe(forward: true)
             }
             .disabled(!animator.canStepForward)
-            .help("Go to the next keyframe")
+            .help("Go to the next shot")
             .modifier(Shortcut(enabled: showsShortcuts, key: .rightArrow))
-
-            Toggle(isOn: $animator.isLooping) {
-                Label("Loop", systemImage: "repeat")
-            }
-            .toggleStyle(.button)
-            .help("Play over and over")
-
 
             Text(String(format: "%.1f s / %.1f s", animator.playhead, animator.timeline.duration))
                 .font(.callout.monospacedDigit())
@@ -276,30 +258,5 @@ struct KeyframeTransport: View {
                 content
             }
         }
-    }
-}
-
-/// One line saying what an edit will do right now, so it's never a guess.
-struct KeyframeStatusLine: View {
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        let (text, symbol, tint): (String, String, Color) = switch appModel.animator.position {
-        case .empty:
-            ("Arrange the set, then add your first shot.", "plus.diamond", .secondary)
-        case .playing:
-            ("Playing. Pause or choose a shot to edit.", "play.fill", .secondary)
-        case .onKeyframe(let number):
-            ("Editing shot \(appModel.shotCode(number: number)). Changes save automatically.", "pencil.circle.fill", .green)
-        case .between(let previous, let next):
-            ("Between shots \(appModel.shotCode(number: previous)) and \(appModel.shotCode(number: next)). Moving something adds a shot here.", "diamond", .orange)
-        }
-
-        Label(text, systemImage: symbol)
-            .font(.callout)
-            .foregroundStyle(tint)
-            .lineLimit(2)
-            .contentTransition(.opacity)
-            .animation(.snappy, value: appModel.animator.position)
     }
 }

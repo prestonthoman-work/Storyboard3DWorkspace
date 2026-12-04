@@ -5,53 +5,130 @@
 
 import SwiftUI
 
-/// The control panel shown while the immersive workspace is open. One tab per workflow step.
+/// The control panel shown while the immersive workspace is open.
+///
+/// It opens on the scene itself: the selected shot, Take Photo, and the characters to pose.
+/// Customize brings in the detailed editing tools (the set, adding objects, colors and sizes),
+/// and Done puts them away again. Lock Scene sits in the toolbar either way. The storyboard
+/// window opens beside the panel, so the shots are always in reach.
 struct WorkspacePanel: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
-        @Bindable var appModel = appModel
-
-        TabView(selection: $appModel.selectedTab) {
-            Tab("\(WorkspaceTab.base.number). \(WorkspaceTab.base.title)", systemImage: WorkspaceTab.base.symbol, value: WorkspaceTab.base) {
-                PanelPage { SetPanel() }
+        NavigationStack {
+            VStack(alignment: .leading, spacing: UI.sectionSpacing) {
+                SaveErrorBanner()
+                if let notice = appModel.projectNotice {
+                    HStack(spacing: 12) {
+                        StatusMessage(notice, kind: .warning)
+                        Button("Dismiss", systemImage: "xmark") { appModel.dismissProjectNotice() }
+                            .labelStyle(.iconOnly)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.small)
+                            .help("Dismiss")
+                    }
+                }
+                if appModel.isCustomizing {
+                    CustomizePanel()
+                        .transition(.opacity)
+                } else if appModel.isTakingPhoto {
+                    PhotoPanel()
+                        .transition(.opacity)
+                } else {
+                    HomePanel()
+                        .transition(.opacity)
+                }
             }
-            Tab("\(WorkspaceTab.objects.number). \(WorkspaceTab.objects.title)", systemImage: WorkspaceTab.objects.symbol, value: WorkspaceTab.objects) {
-                PanelPage { ObjectsPanel() }
-            }
-            Tab("\(WorkspaceTab.animate.number). \(WorkspaceTab.animate.title)", systemImage: WorkspaceTab.animate.symbol, value: WorkspaceTab.animate) {
-                PanelPage { AnimatePanel() }
-            }
-            Tab("\(WorkspaceTab.photos.number). \(WorkspaceTab.photos.title)", systemImage: WorkspaceTab.photos.symbol, value: WorkspaceTab.photos) {
-                PanelPage { CapturePanel() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 22)
+            .animation(.snappy, value: appModel.saveError)
+            .animation(.smooth(duration: 0.25), value: appModel.isCustomizing)
+            .animation(.smooth(duration: 0.25), value: appModel.isTakingPhoto)
+            .navigationTitle(appModel.projectName)
+            .toolbar {
+                // Leading, where a back button goes: saves and returns to the projects screen.
+                ToolbarItem(placement: .topBarLeading) {
+                    ToggleImmersiveSpaceButton()
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    SceneLockButton()
+                    CustomizeButton()
+                }
             }
         }
         .ornament(attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
             WorkspaceOrnament()
                 .padding(.top, 12)
         }
-        // The timeline window comes up with the Animate tab, so keyframes are always in reach.
-        .onChange(of: appModel.selectedTab) { _, tab in
-            if tab == .animate && !appModel.isTimelineWindowOpen {
-                openWindow(id: TimelineWindow.windowID)
-            }
-        }
-        // A project can reopen straight on the Animate tab.
+        // The storyboard comes up with the workspace, beside the panel.
         .onAppear {
-            if appModel.selectedTab == .animate && !appModel.isTimelineWindowOpen {
-                openWindow(id: TimelineWindow.windowID)
-            }
+            if !appModel.isTimelineWindowOpen { openWindow(id: TimelineWindow.windowID) }
         }
         .onDisappear {
             dismissWindow(id: TimelineWindow.windowID)
+            dismissWindow(id: PoseStudioView.windowID)
         }
     }
 }
 
-/// Always within reach under the panel: undo and redo, the shutter (from any tab), and two
-/// small menus for room guides and snapping.
+/// Lock Scene, labeled, in the panel's toolbar. Its state is plain to see: a filled lock
+/// tinted orange while locked.
+struct SceneLockButton: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        Button {
+            withAnimation(.snappy) { appModel.toggleSceneLock() }
+        } label: {
+            Label(appModel.isSceneLocked ? "Scene Locked" : "Lock Scene",
+                  systemImage: appModel.isSceneLocked ? "lock.fill" : "lock.open")
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .labelStyle(.titleAndIcon)
+        .tint(appModel.isSceneLocked ? .orange : nil)
+        .symbolEffect(.bounce, value: appModel.lockNudge)
+        .help(appModel.isSceneLocked
+              ? "The scene is locked: nothing can be moved, posed, or deleted. Tap to unlock."
+              : "Lock everything in the scene against accidental edits. Spinning, the timeline, and photos still work.")
+        .accessibilityLabel(appModel.isSceneLocked ? "Unlock scene" : "Lock scene")
+        .accessibilityValue(appModel.isSceneLocked ? "Locked" : "Unlocked")
+    }
+}
+
+/// Customize, or Done while customizing.
+private struct CustomizeButton: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        if appModel.isCustomizing {
+            Button {
+                withAnimation(.smooth) { appModel.isCustomizing = false }
+            } label: {
+                Label("Done", systemImage: "checkmark")
+                    .labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(.borderedProminent)
+            .help("Put the editing tools away")
+        } else {
+            Button {
+                withAnimation(.smooth) {
+                    if appModel.isTakingPhoto { appModel.finishTakingPhoto() }
+                    appModel.isCustomizing = true
+                }
+            } label: {
+                Label("Customize", systemImage: "slider.horizontal.3")
+                    .labelStyle(.titleAndIcon)
+            }
+            .help("Edit the set: its surface, size and backdrop, and add or change objects")
+        }
+    }
+}
+
+/// Always within reach under the panel: undo and redo, the camera, and the guides menu.
+/// Take Photo opens the camera; while it's open, the same spot is the shutter.
 private struct WorkspaceOrnament: View {
     @Environment(AppModel.self) private var appModel
 
@@ -69,40 +146,58 @@ private struct WorkspaceOrnament: View {
                     .keyboardShortcut("z", modifiers: [.command, .shift])
                     .help("Redo")
             }
+            .labelStyle(.iconOnly)
 
-            ShutterButton()
+            if appModel.isTakingPhoto {
+                ShutterButton()
+            } else {
+                Button {
+                    withAnimation(.smooth) {
+                        appModel.isCustomizing = false
+                        appModel.beginTakingPhoto()
+                    }
+                } label: {
+                    Label("Take Photo", systemImage: "camera.fill")
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(appModel.animator.timeline.keyframes.isEmpty)
+                .help("Frame a shot from where you stand and photograph it for the storyboard")
+            }
 
             HStack(spacing: 4) {
                 Menu {
                     Toggle("Labels", systemImage: "tag", isOn: $appModel.showsObjectLabels)
                     Toggle("Eyelines", systemImage: "eye", isOn: $appModel.showsEyelines)
                     Toggle("Onion Skin", systemImage: "square.on.square.dashed", isOn: $appModel.showsOnionSkin)
+                    if appModel.isCustomizing {
+                        Section("Snapping") {
+                            Toggle("Snap Position", systemImage: "squareshape.split.3x3", isOn: $appModel.isSnappingOn)
+                            Toggle("Snap Rotation", systemImage: "angle", isOn: $appModel.isRotationSnappingOn)
+                        }
+                    }
                 } label: {
                     Label("Show", systemImage: "eye")
                 }
+                .menuStyle(.button)
+                .labelStyle(.iconOnly)
                 .help("Guides in the room: name labels, eyelines and the 180° line, and the previous shot's ghost. None appear in photos.")
-                Menu {
-                    Toggle("Snap Position", systemImage: "squareshape.split.3x3", isOn: $appModel.isSnappingOn)
-                    Toggle("Snap Rotation", systemImage: "angle", isOn: $appModel.isRotationSnappingOn)
-                } label: {
-                    Label("Snapping", systemImage: appModel.isSnappingOn || appModel.isRotationSnappingOn
-                          ? "squareshape.split.3x3" : "square.dashed")
-                }
-                .help("Position: line objects up when you let go near a guide. Rotation: the rings click onto 15° steps. Hold Option on a keyboard to skip for a moment.")
             }
-            .menuStyle(.button)
         }
-        .labelStyle(.iconOnly)
         .buttonBorderShape(.circle)
         .padding(10)
         .glassBackgroundEffect(in: Capsule())
+        .animation(.snappy, value: appModel.isTakingPhoto)
     }
 }
 
 /// A camera-style shutter: a ring around a solid disc. During the self-timer it shows
 /// the count and cancels.
-private struct ShutterButton: View {
+struct ShutterButton: View {
     @Environment(AppModel.self) private var appModel
+    var size: CGFloat = 60
 
     var body: some View {
         Button {
@@ -127,7 +222,7 @@ private struct ShutterButton: View {
                         .padding(7)
                 }
             }
-            .frame(width: 60, height: 60)
+            .frame(width: size, height: size)
             .contentShape(Circle())
             .animation(.snappy, value: appModel.captureCountdown)
         }
@@ -135,57 +230,7 @@ private struct ShutterButton: View {
         .hoverEffect(.highlight)
         .disabled(appModel.captureCountdown == nil && !appModel.canCapture)
         .accessibilityLabel(appModel.captureCountdown == nil ? "Take photo" : "Cancel photo timer")
-        .help(appModel.captureCountdown == nil ? "Take a photo from where you're looking" : "Cancel")
-    }
-}
-
-/// Shared page chrome: the way back to projects, the project's name, the workflow steps,
-/// and the guide.
-private struct PanelPage<Content: View>: View {
-    @Environment(AppModel.self) private var appModel
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: UI.sectionSpacing) {
-                WorkflowStepper()
-                SaveErrorBanner()
-                if let notice = appModel.projectNotice {
-                    HStack(spacing: 12) {
-                        StatusMessage(notice, kind: .warning)
-                        Button("Dismiss", systemImage: "xmark") { appModel.dismissProjectNotice() }
-                            .labelStyle(.iconOnly)
-                            .buttonBorderShape(.circle)
-                            .controlSize(.small)
-                            .help("Dismiss")
-                    }
-                }
-                if !appModel.isGuideHidden {
-                    NextStepCard()
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                content
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 22)
-            .animation(.snappy, value: appModel.saveError)
-            .navigationTitle(appModel.projectName)
-            .toolbar {
-                // Leading, where a back button goes: saves and returns to the projects screen.
-                ToolbarItem(placement: .topBarLeading) {
-                    ToggleImmersiveSpaceButton()
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if appModel.isGuideHidden {
-                        Button("Show Guide", systemImage: "signpost.right") {
-                            withAnimation(.snappy) { appModel.isGuideHidden = false }
-                        }
-                        .help("Show the step-by-step guide")
-                    }
-                }
-            }
-        }
+        .help(appModel.captureCountdown == nil ? "Take the photo after a 3-second timer" : "Cancel")
     }
 }
 

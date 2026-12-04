@@ -9,6 +9,9 @@ import simd
 /// A ready-made set to start a project from, so the first minute is spent framing shots
 /// instead of placing every object by hand.
 enum StarterScene: String, CaseIterable, Identifiable {
+    /// The prepared demonstration: a set, two characters, and a short scene already blocked
+    /// out in keyframes, with the set's props locked so only the characters move.
+    case walkHome
     case blank
     case streetCorner
     case backyard
@@ -27,8 +30,37 @@ enum StarterScene: String, CaseIterable, Identifiable {
         var movesTo: SIMD2<Float>? = nil
     }
 
+    /// A character in a starter, and where it is and how it's posed in each shot.
+    struct CastMember {
+        let kind: CharacterKind
+        let name: String
+        var color: String? = nil
+        /// One per shot, in order.
+        let beats: [Beat]
+        /// Keeps its head turned toward another cast member, by name.
+        var looksAt: String? = nil
+        /// Walks when it moves from one shot's spot to the next.
+        var walks = false
+    }
+
+    struct Beat {
+        let x: Float
+        let z: Float
+        /// Which way it faces: 0 faces the viewer, 90 faces right (+x).
+        let yawDegrees: Float
+        let pose: PosePreset
+    }
+
+    /// One keyframe of a starter that comes blocked out.
+    struct Shot {
+        let time: TimeInterval
+        let shotType: ShotType
+        let note: String
+    }
+
     var name: String {
         switch self {
+        case .walkHome: "The Walk Home"
         case .blank: "Blank"
         case .streetCorner: "Street Corner"
         case .backyard: "Backyard"
@@ -37,6 +69,7 @@ enum StarterScene: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .walkHome: "Two characters and four shots, ready to explore"
         case .blank: "An empty base, ready for anything"
         case .streetCorner: "City block with a car already in motion"
         case .backyard: "A house, a fence, and a garden"
@@ -45,6 +78,7 @@ enum StarterScene: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .walkHome: "figure.and.child.holdinghands"
         case .blank: "circle.dashed"
         case .streetCorner: "car.side"
         case .backyard: "house"
@@ -53,7 +87,7 @@ enum StarterScene: String, CaseIterable, Identifiable {
 
     var template: BaseTemplate {
         switch self {
-        case .blank, .backyard: .grass
+        case .blank, .backyard, .walkHome: .grass
         case .streetCorner: .streets
         }
     }
@@ -62,6 +96,19 @@ enum StarterScene: String, CaseIterable, Identifiable {
         switch self {
         case .blank:
             []
+        case .walkHome:
+            [
+                Placement(kind: .house, x: -0.11, z: -0.11, yawDegrees: 18),
+                Placement(kind: .tree, x: 0.12, z: -0.12),
+                Placement(kind: .tree, x: -0.21, z: -0.01, color: "orange"),
+                Placement(kind: .tree, x: 0.21, z: 0.04),
+                Placement(kind: .fence, x: 0.0, z: -0.2),
+                Placement(kind: .fence, x: 0.1, z: -0.18, yawDegrees: -14),
+                Placement(kind: .shrub, x: -0.03, z: -0.06),
+                Placement(kind: .shrub, x: 0.15, z: 0.15),
+                Placement(kind: .rock, x: -0.15, z: 0.15),
+                Placement(kind: .lamp, x: 0.1, z: 0.02, name: "Lamp Post"),
+            ]
         case .streetCorner:
             [
                 Placement(kind: .building, x: -0.13, z: -0.13),
@@ -89,6 +136,58 @@ enum StarterScene: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Starters with motion get two keyframes so playback works right away.
-    var isAnimated: Bool { placements.contains { $0.movesTo != nil } }
+    /// Characters already on the set, posed shot by shot.
+    var cast: [CastMember] {
+        switch self {
+        case .walkHome:
+            [
+                CastMember(kind: .mannequin, name: "Leo", color: "blue", beats: [
+                    Beat(x: 0.075, z: 0.06, yawDegrees: -60, pose: .armsCrossed),
+                    Beat(x: 0.075, z: 0.06, yawDegrees: -80, pose: .waving),
+                    Beat(x: 0.07, z: 0.06, yawDegrees: -90, pose: .reaching),
+                    Beat(x: 0.06, z: 0.06, yawDegrees: -90, pose: .crouching),
+                ], looksAt: "Ava"),
+                CastMember(kind: .child, name: "Ava", color: "orange", beats: [
+                    Beat(x: -0.11, z: 0.075, yawDegrees: 170, pose: .lookingBack),
+                    Beat(x: -0.11, z: 0.075, yawDegrees: 90, pose: .waving),
+                    Beat(x: -0.03, z: 0.07, yawDegrees: 90, pose: .running),
+                    Beat(x: 0.03, z: 0.065, yawDegrees: 90, pose: .reaching),
+                ], walks: true),
+            ]
+        default:
+            []
+        }
+    }
+
+    /// The keyframes a blocked-out starter comes with. Empty for the others.
+    var shots: [Shot] {
+        switch self {
+        case .walkHome:
+            [
+                Shot(time: 0, shotType: .establishing, note: "Leo waits by the lamp post. Ava lingers by the garden."),
+                Shot(time: 1.5, shotType: .wide, note: "Ava spots Leo and waves. He waves back."),
+                Shot(time: 2.7, shotType: .medium, note: "She runs across the yard toward him."),
+                Shot(time: 3.7, shotType: .closeUp, note: "Leo kneels to catch her."),
+            ]
+        default:
+            []
+        }
+    }
+
+    /// The scene heading on the first shot, like a script's.
+    var sceneTitle: String? {
+        switch self {
+        case .walkHome: "Front Yard, Evening"
+        default: nil
+        }
+    }
+
+    /// Comes with characters posed shot by shot, named after the starter.
+    var isPrepared: Bool { !cast.isEmpty }
+
+    /// The set's props start locked, so they can't be knocked over while the characters are posed.
+    var locksProps: Bool { self == .walkHome }
+
+    /// Starters with motion come with keyframes so playback works right away.
+    var isAnimated: Bool { !shots.isEmpty || placements.contains { $0.movesTo != nil } }
 }

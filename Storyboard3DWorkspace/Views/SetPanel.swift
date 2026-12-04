@@ -13,16 +13,28 @@ struct SetPanel: View {
         VStack(alignment: .leading, spacing: UI.sectionSpacing) {
             PanelScroll {
                 TableStatusCard()
-                SurfaceSection()
-                SizeSection()
+                LockableSection { SurfaceSection() }
+                LockableSection { SizeSection() }
                 BackdropSection()
             }
 
             HintRow(hints: [
-                ("arrow.trianglehead.2.clockwise.rotate.90", "Drag the base's edge to spin the whole set"),
-                ("hand.tap", "Tap an object in the scene to select it, then Show in Panel to edit it"),
+                ("arrow.trianglehead.2.clockwise.rotate.90", "Pinch the brass rim and drag to spin the whole set"),
+                ("hand.draw", "Slide the set by the brass pull on its front edge"),
             ])
         }
+    }
+}
+
+/// The set's surface and size are part of the scene, so Lock Scene holds them too.
+private struct LockableSection<Content: View>: View {
+    @Environment(AppModel.self) private var appModel
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .disabled(appModel.isSceneLocked)
+            .opacity(appModel.isSceneLocked ? 0.5 : 1)
     }
 }
 

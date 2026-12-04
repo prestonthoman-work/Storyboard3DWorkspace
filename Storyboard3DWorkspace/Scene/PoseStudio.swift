@@ -14,9 +14,11 @@ struct StudioTurntableComponent: Component {}
 /// truth: every edit goes to the scene character, and the studio copy follows.
 ///
 /// The stage is a miniature of the set's own base: a walnut plinth on a dark metal foot with
-/// a brass inlay, topped with a pale maple deck. A fine degree ring around the deck shows how
-/// far the view has turned, with a cyan notch at the character's front. It sits on the floor
-/// of the volume, so when the volume is set down on a table the plinth rests on the tabletop.
+/// a brass inlay, topped with a pale maple deck marked like a dial (see `RotationDial`): ticks
+/// every 15° and the angles at the quarters, 0° in cyan at the character's front. A fixed
+/// bezel around it carries a cyan pointer, so the angle under the pointer is how far the view
+/// has turned. It sits on the floor of the volume, so when the volume is set down on a table
+/// the plinth rests on the tabletop.
 @MainActor
 final class PoseStudioScene {
     /// How tall the default mannequin stands in the studio, in meters.
@@ -50,6 +52,11 @@ final class PoseStudioScene {
         stage.addChild(holder)
         holder.scale = SIMD3(repeating: Self.figureHeight / (RigLayout.humanHeight * RigLayout.miniatureScale))
         Self.buildPlinth(on: stage)
+        Self.buildBezel(on: root)
+        readoutAnchor.name = "StudioReadout"
+        readoutAnchor.position = [0, 0.05, Self.stageRadius + 0.03]
+        readoutAnchor.components.set(BillboardComponent())
+        root.addChild(readoutAnchor)
     }
 
     /// Rests the plinth on the bottom of the volume (`floor`, in the volume's scene space).
@@ -123,35 +130,46 @@ final class PoseStudioScene {
             stage.addChild(entity)
         }
 
-        // Inlays, just proud of the deck: a fine degree ring with a tick every 15°, brass at
-        // the quarters, and a faint circle where the figure stands.
+        // Inlays, just proud of the deck: a fine ring, a tick every 15° (longer every 45°),
+        // the angles at the quarters, and a faint circle where the figure stands. 0° is the
+        // character's front, in cyan.
         var ring = MeshBuilder()
         ring.addRing(innerRadius: r - 0.040, outerRadius: r - 0.0375, y: 0.0003, segments: 120)
         ring.addRing(innerRadius: 0.066, outerRadius: 0.0675, y: 0.0003, segments: 72)
-        var ticks = MeshBuilder()
-        var quarters = MeshBuilder()
-        for step in 0..<24 where step % 6 != 0 {
-            let angle = Float(step) / 24 * 2 * .pi
-            ticks.addBox(center: [sin(angle) * (r - 0.046), 0.0004, cos(angle) * (r - 0.046)],
-                         size: [0.0012, 0.0008, 0.008], yaw: angle)
-        }
-        // The quarters, except the front, which has the cyan notch.
-        for quarter in 1..<4 {
-            let angle = Float(quarter) / 4 * 2 * .pi
-            quarters.addBox(center: [sin(angle) * (r - 0.048), 0.0005, cos(angle) * (r - 0.048)],
-                            size: [0.002, 0.001, 0.013], yaw: angle)
-        }
         add(ring, "StudioInlay", LowPoly.material(mapleInlay, .satin))
-        add(ticks, "StudioTicks", LowPoly.material(mapleInlay, .satin))
-        add(quarters, "StudioQuarters", LowPoly.material(brass, .metal))
-
-        // The front notch, so it's clear which way the stage is turned.
-        let notch = ModelEntity(mesh: .generateBox(size: [0.03, 0.0014, 0.01], cornerRadius: 0.0006),
-                                materials: [UnlitMaterial(color: InteractionStyle.selection)])
-        notch.name = "StudioFrontNotch"
-        notch.position = [0, 0.0006, r - 0.028]
-        stage.addChild(notch)
+        if let ticks = RotationDial.ticks(outerRadius: r - 0.043, y: 0, minor: 0.007, major: 0.013, width: 0.0014,
+                                          skippingLabels: r - 0.075)
+            .makeEntity(named: "StudioTicks", material: UnlitMaterial(color: RotationDial.walnutInk)) {
+            stage.addChild(ticks)
+        }
+        stage.addChild(RotationDial.labels(radius: r - 0.072, y: 0, size: 0.022,
+                                           color: RotationDial.walnutInk, frontColor: InteractionStyle.selection))
     }
+
+    /// The fixed bezel around the stage, which doesn't turn: a dark collar, a cyan pointer at
+    /// the front over the degree marks, and an arrow either side showing the stage turns.
+    private static func buildBezel(on root: Entity) {
+        let r = stageRadius
+        var collar = MeshBuilder()
+        collar.addRing(innerRadius: r + 0.004, outerRadius: r + 0.018, y: -0.0015, segments: 160)
+        collar.addFrustum(bottomRadius: r + 0.018, topRadius: r + 0.018, bottomY: -plinthHeight, topY: -0.0015,
+                          segments: 160, capTop: false)
+        if let entity = collar.makeEntity(named: "StudioBezel", material: LowPoly.material(RotationDial.bezel, .metal)) {
+            entity.components.set(GroundingShadowComponent(castsShadow: true, receivesShadow: true))
+            root.addChild(entity)
+        }
+        if let pointer = RotationDial.pointerMesh(tip: r - 0.034, length: 0.046, width: 0.026, y: 0.0012)
+            .makeEntity(named: "StudioPointer", material: UnlitMaterial(color: RotationDial.pointer)) {
+            root.addChild(pointer)
+        }
+        if let arrows = RotationDial.arrows(radius: r + 0.011, y: -0.0015, width: 0.0036, from: 0.075, sweep: 0.3)
+            .makeEntity(named: "StudioArrows", material: UnlitMaterial(color: RotationDial.maple)) {
+            root.addChild(arrows)
+        }
+    }
+
+    /// Where the angle readout floats: over the pointer, a little in front of the stage.
+    let readoutAnchor = Entity()
 
     /// Shows `recipe` in `pose`, rebuilding the figure only when the character itself
     /// changed (a new character, color, or proportions). Nil clears the stage.

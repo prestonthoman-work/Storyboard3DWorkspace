@@ -247,29 +247,19 @@ extension SharedStateTests {
             let end = try #require(keyframes[1].poses[car]?.translation.x)
             #expect(end - start > 0.25)
             #expect(!app.canUndo)
-            #expect(app.workflowStep == .takePhotos)
         }
 
-        @Test func guideFollowsProgress() async throws {
+        @Test func emptyProjectOpensReadyToBuildAndStartersOpenSimplified() async throws {
             let app = try await makeApp()
-            // Tests have no table, so the base waits for the person to accept where it is.
-            #expect(app.workflowStep == .placeBase)
-            app.confirmBase()
-            #expect(app.workflowStep == .addObjects)
-            app.placeCatalogObject(.rock)
-            #expect(app.workflowStep == .firstKeyframe)
-            app.addKeyframe()
-            #expect(app.workflowStep == .secondKeyframe)
-            app.addKeyframe()
-            #expect(app.workflowStep == .takePhotos)
-            for keyframe in app.animator.timeline.keyframes {
-                app.photos.add(solidImage(), lens: .normal, keyframe: keyframe.id)
-            }
-            #expect(app.workflowStep == .share)
+            // Nothing to explore yet, so the editing tools are out.
+            #expect(app.isCustomizing)
+            await app.createProject(from: .backyard)
+            #expect(!app.isCustomizing)
         }
 
         @Test func doubleTapCyclesThroughColorsAndBack() async throws {
             let app = try await makeApp()
+            app.isCustomizing = true
             app.placeCatalogObject(.house)
             let id = try #require(app.selectedObjectID)
             let entity = try #require(app.workspace.object(withID: id))

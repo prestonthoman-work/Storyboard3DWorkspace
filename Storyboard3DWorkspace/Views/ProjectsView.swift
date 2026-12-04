@@ -5,7 +5,8 @@
 
 import SwiftUI
 
-/// Shown before the workspace opens: every project, with New, Open, Rename, and Delete.
+/// Shown before the workspace opens: the prepared demo scene up top, then every project,
+/// with New, Open, Rename, and Delete.
 struct ProjectsView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
@@ -15,23 +16,28 @@ struct ProjectsView: View {
     @State private var newName = ""
     @State private var deleting: ProjectStore.Info?
     @State private var isChoosingStarter = false
-    @State private var showsWelcome = !UserDefaults.standard.bool(forKey: "hasSeenWelcome")
+    @State private var isOpeningDemo = false
+    @State private var isConfirmingDemoReset = false
 
     var body: some View {
-        if showsWelcome {
-            WelcomeView(start: { starter in
-                finishWelcome()
-                begin(starter)
-            }, dismiss: finishWelcome)
-            .transition(.opacity)
-        } else {
-            projectList
+        projectList
+    }
+
+    /// Opens the demo (making it the first time), and steps into it.
+    private func openDemo(fresh: Bool = false) {
+        guard !isOpeningDemo else { return }
+        isOpeningDemo = true
+        Task {
+            if await appModel.openDemo(fresh: fresh) {
+                await enterWorkspace()
+            }
+            isOpeningDemo = false
         }
     }
 
-    private func finishWelcome() {
-        UserDefaults.standard.set(true, forKey: "hasSeenWelcome")
-        withAnimation(.smooth) { showsWelcome = false }
+    /// Everything but the demo, which has its own card.
+    private var otherProjects: [ProjectStore.Info] {
+        appModel.projects.filter { $0.id != appModel.demoProject?.id }
     }
 
     /// Creates a project from a starter and steps into it.
@@ -54,22 +60,28 @@ struct ProjectsView: View {
                 StatusMessage(error, kind: .error)
             }
 
-            if appModel.projects.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
-                        ForEach(appModel.projects) { project in
-                            card(for: project)
-                                .transition(.scale(scale: 0.96).combined(with: .opacity))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    demoCard
+
+                    if !otherProjects.isEmpty {
+                        Text("Your Projects")
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+                            ForEach(otherProjects) { project in
+                                card(for: project)
+                                    .transition(.scale(scale: 0.96).combined(with: .opacity))
+                            }
                         }
+                        .animation(.snappy, value: otherProjects.map(\.id))
                     }
-                    .padding(.vertical, 4)
-                    .animation(.snappy, value: appModel.projects.map(\.id))
                 }
-                .scrollIndicators(.hidden)
-                .scrollClipDisabled()
+                .padding(.vertical, 4)
             }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
         }
         .padding(26)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -120,37 +132,103 @@ struct ProjectsView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button("Tour", systemImage: "questionmark") {
-                appModel.isGuideHidden = false
-                withAnimation(.smooth) { showsWelcome = true }
-            }
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.circle)
-            .help("Replay the welcome tour and turn the step-by-step guide back on")
             Button {
                 isChoosingStarter = true
             } label: {
                 Label("New Project", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
             .controlSize(.large)
             .disabled(appModel.immersiveSpaceState != .closed)
             .help("Start a new project, blank or from a ready-made set")
         }
     }
 
-    private var emptyState: some View {
-        EmptyState(symbol: "film.stack",
-                   title: "Your first storyboard",
-                   message: "Build a small set on a real table, light it, and photograph each shot from any angle.") {
-            Button {
-                isChoosingStarter = true
-            } label: {
-                Label("Start a Project", systemImage: "plus")
+    /// The prepared scene: a set, two characters, and four shots, a tap away.
+    private var demoCard: some View {
+        let demo = appModel.demoProject
+        return Button {
+            openDemo()
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                Group {
+                    if let demo, let cover = covers[demo.id] {
+                        Image(uiImage: cover)
+                            .resizable()
+                            .aspectRatio(16 / 9, contentMode: .fill)
+                    } else {
+                        // Up in the corner, clear of the title and description below.
+                        LaunchLogoArtwork()
+                            .frame(width: 110, height: 110)
+                            .padding(20)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .background(LinearGradient(colors: [Color(red: 0.16, green: 0.27, blue: 0.45),
+                                                                Color(red: 0.10, green: 0.14, blue: 0.24)],
+                                                       startPoint: .top, endPoint: .bottom))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 300)
+                .clipped()
+
+                LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.78)],
+                               startPoint: .center, endPoint: .bottom)
+
+                HStack(alignment: .bottom, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(StarterScene.walkHome.name)
+                            .font(.title.weight(.bold))
+                        Text("A ready-made scene: two characters and four shots. Spin the set, pose the characters, play the shots, and take a photo.")
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Group {
+                        if isOpeningDemo {
+                            ProgressView()
+                        } else {
+                            Label(demo == nil ? "Open Scene" : "Continue", systemImage: "arrow.right")
+                                .font(.headline)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .foregroundStyle(.white)
+                .padding(20)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(appModel.immersiveSpaceState != .closed)
+            .clipShape(RoundedRectangle(cornerRadius: UI.corner, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: UI.corner, style: .continuous)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+            }
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: UI.corner, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect()
+        .disabled(appModel.immersiveSpaceState != .closed || isOpeningDemo)
+        .accessibilityLabel("Open \(StarterScene.walkHome.name), the ready-made scene")
+        .overlay(alignment: .topTrailing) {
+            if demo != nil {
+                Menu {
+                    Button("Start Over", systemImage: "arrow.counterclockwise") { isConfirmingDemoReset = true }
+                } label: {
+                    Label("More", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
+                .padding(10)
+                .accessibilityLabel("Options for \(StarterScene.walkHome.name)")
+            }
+        }
+        .alert("Start the scene over?", isPresented: $isConfirmingDemoReset) {
+            Button("Start Over", role: .destructive) { openDemo(fresh: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its poses, shots, and photos go back to how they first were.")
         }
     }
 

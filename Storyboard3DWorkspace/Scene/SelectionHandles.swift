@@ -132,6 +132,9 @@ final class SelectionHandles {
 
     private(set) var target: Entity?
 
+    /// The target is locked: only the toolbar shows, no rings or resize handle.
+    var isLocked = false
+
     /// Where the handles are centered: the bottom center of the selected object, in world space.
     var pivot: SIMD3<Float> { root.position(relativeTo: nil) }
 
@@ -238,6 +241,13 @@ final class SelectionHandles {
         toolbarAnchor.position = [0, max(height + 0.05, tiltTop + 0.04), 0]
 
         updateLabels(turnAt: [radius + 0.02, 0.012, 0], tiltAt: center + [0, tiltRadius + 0.018, 0])
+        for handle in [turnGrip, tiltGroup, scaleKnob] where handle.isEnabled == isLocked {
+            handle.isEnabled = !isLocked
+        }
+        if isLocked {
+            turnLabel.isEnabled = false
+            tiltLabel.isEnabled = false
+        }
     }
 
     /// "Turn" and "Tilt" next to their knobs for a moment after selecting, and the angle on

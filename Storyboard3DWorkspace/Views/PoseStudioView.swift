@@ -21,25 +21,41 @@ struct PoseStudioView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.surfaceSnappingInfo) private var snapping
     @State private var turnStart: Float?
+    @State private var isNudgingLock = false
 
     private var studio: PoseStudioScene { appModel.poseStudio }
 
     var body: some View {
         GeometryReader3D { proxy in
-            RealityView { content in
+            RealityView { content, attachments in
                 studio.root.removeFromParent()
                 content.add(studio.root)
-            } update: { content in
+                if let readout = attachments.entity(for: "angle") {
+                    studio.readoutAnchor.addChild(readout)
+                }
+            } update: { content, _ in
                 appModel.updatePoseStudio()
                 // Rest the plinth on the volume's floor, wherever the volume is and however big.
                 let bounds = content.convert(proxy.frame(in: .local), from: .local, to: .scene)
                 studio.setVolumeFloor(bounds.min.y, isEditing: appModel.isPoseDragging)
+            } attachments: {
+                Attachment(id: "angle") {
+                    StageAngleReadout()
+                }
             }
         }
         .gesture(
             DragGesture(minimumDistance: 0)
                 .targetedToEntity(where: .has(BodyPartComponent.self))
                 .onChanged { value in
+                    // A locked character can't be posed: point at its lock once per try.
+                    if appModel.isSelectedObjectProtected {
+                        if !isNudgingLock {
+                            isNudgingLock = true
+                            appModel.nudgeLock()
+                        }
+                        return
+                    }
                     guard let joint = value.entity.components[BodyPartComponent.self]?.joint else { return }
                     let start = value.convert(value.startLocation3D, from: .local, to: .scene)
                     let now = value.convert(value.location3D, from: .local, to: .scene)
@@ -55,6 +71,7 @@ struct PoseStudioView: View {
                     }
                 }
                 .onEnded { _ in
+                    isNudgingLock = false
                     appModel.endPoseDrag()
                     studio.editingEnded()
                 }
@@ -65,7 +82,7 @@ struct PoseStudioView: View {
                 .onChanged { value in
                     if turnStart == nil { turnStart = studio.viewAngle }
                     let travel = Float(value.convert(value.translation3D, from: .local, to: .scene).x)
-                    studio.viewAngle = (turnStart ?? 0) + travel / 0.25 * .pi / 2
+                    appModel.turnPoseStudio(to: (turnStart ?? 0) + travel / 0.25 * .pi / 2)
                 }
                 .onEnded { _ in turnStart = nil }
         )
@@ -110,16 +127,19 @@ private struct PoseStudioPanel: View {
                     }
                     Spacer(minLength: 0)
                     Button {
-                        appModel.selectedTab = .objects
                         dismissWindow(id: PoseStudioView.windowID)
                     } label: {
                         Label("Done", systemImage: "checkmark")
                     }
                     .buttonStyle(.borderedProminent)
-                    .help("Close the Pose Studio and go back to the Objects tab")
+                    .help("Close the Pose Studio")
                 }
 
                 PlacementCard(placement: placement)
+
+                if appModel.isSelectedObjectProtected {
+                    StudioLockCard()
+                }
 
                 HStack(spacing: 8) {
                     CharacterPicker()
@@ -137,19 +157,21 @@ private struct PoseStudioPanel: View {
                 if appModel.isSelectedObjectCharacter {
                     HStack(spacing: 8) {
                         PosesMenu()
+                            .disabled(appModel.isSelectedObjectProtected)
                         ViewAngleButtons()
                             .labelStyle(.iconOnly)
                             .buttonBorderShape(.circle)
                         Spacer(minLength: 0)
                         Button("Reset Whole Pose", systemImage: "arrow.counterclockwise") { appModel.resetPose() }
                             .tint(.red)
-                            .disabled(appModel.selectedCharacterPose?.isNeutral ?? true)
+                            .disabled(appModel.selectedCharacterPose?.isNeutral ?? true || appModel.isSelectedObjectProtected)
                             .help("Straighten every joint. The character stays where it is in the scene.")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
                     SceneActions()
+                        .disabled(appModel.isSelectedObjectProtected)
                     if let note = appModel.poseNote {
                         StatusMessage(note, kind: .warning)
                     }
@@ -159,6 +181,7 @@ private struct PoseStudioPanel: View {
                     BodyPartPicker()
                     if let joint = appModel.selectedJoint {
                         JointEditor(joint: joint)
+                            .disabled(appModel.isSelectedObjectProtected)
                     } else {
                         Label("Pinch any body part and drag it. Grab a hand or foot to place it; the arm or leg bends to follow.",
                               systemImage: "hand.pinch")
@@ -361,12 +384,12 @@ private struct ViewAngleButtons: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Button("Front", systemImage: "person.fill") { appModel.poseStudio.viewAngle = 0 }
-                .help("Front view")
-            Button("Side", systemImage: "person.fill.turn.right") { appModel.poseStudio.viewAngle = -.pi / 2 }
-                .help("Side view")
-            Button("Back", systemImage: "person.fill.turn.down") { appModel.poseStudio.viewAngle = .pi }
-                .help("Back view")
+            Button("Front", systemImage: "person.fill") { appModel.turnPoseStudio(to: 0) }
+                .help("Front view (0°)")
+            Button("Side", systemImage: "person.fill.turn.right") { appModel.turnPoseStudio(to: -.pi / 2) }
+                .help("Side view (270°)")
+            Button("Back", systemImage: "person.fill.turn.down") { appModel.turnPoseStudio(to: .pi) }
+                .help("Back view (180°)")
         }
     }
 }
@@ -656,5 +679,88 @@ private struct PlacementCard: View {
         case .floating:
             return "To set it on a table, drag the bar under the stage down to the tabletop until it settles, then let go. Or leave it floating wherever is comfortable."
         }
+    }
+}
+
+/// Over the stage's pointer: the angle the stage is turned to while it turns, and until it's
+/// first turned, a brief hint that it does.
+private struct StageAngleReadout: View {
+    @Environment(AppModel.self) private var appModel
+    @State private var showsAngle = false
+    @State private var hideTask: Task<Void, Never>?
+    @State private var showsHint = true
+
+    var body: some View {
+        ZStack {
+            if showsAngle {
+                Text("\(Int(appModel.poseStudioAngle))°")
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .glassBackgroundEffect(in: Capsule())
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            } else if showsHint && !appModel.hasTurnedPoseStudio {
+                Label("Drag the stage to turn it", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassBackgroundEffect(in: Capsule())
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: showsAngle)
+        .animation(.easeInOut(duration: 0.3), value: showsHint)
+        .animation(.snappy, value: appModel.poseStudioAngle)
+        .allowsHitTesting(false)
+        .onChange(of: appModel.poseStudioTurnedAt) {
+            showsAngle = true
+            hideTask?.cancel()
+            hideTask = Task {
+                try? await Task.sleep(for: .seconds(1.4))
+                if !Task.isCancelled { showsAngle = false }
+            }
+        }
+        // The hint is brief: it steps aside after a few seconds even if the stage isn't turned.
+        .task {
+            try? await Task.sleep(for: .seconds(6))
+            showsHint = false
+        }
+    }
+}
+
+/// The selected character is locked: say so, and offer the way to unlock it.
+private struct StudioLockCard: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lock.fill")
+                .font(.title3)
+                .foregroundStyle(.orange)
+                .symbolEffect(.bounce, value: appModel.lockNudge)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(appModel.isSceneLocked ? "The scene is locked" : "\(appModel.selectedObject?.name ?? "This character") is locked")
+                    .font(.headline)
+                Text("Look from any side; unlock to change the pose.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button(appModel.isSceneLocked ? "Unlock Scene" : "Unlock", systemImage: "lock.open") {
+                withAnimation(.snappy) {
+                    if appModel.isSceneLocked {
+                        appModel.setSceneLocked(false)
+                    } else if let id = appModel.selectedObjectID {
+                        appModel.setObjectLocked(id, false)
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

@@ -565,19 +565,19 @@ extension SharedStateTests {
             let app = AppModel()
             #expect(!app.workspace.isBackdropShown)
 
-            app.selectedTab = .photos
+            app.beginTakingPhoto()
             app.showBackdropForFraming()
             #expect(app.workspace.isBackdropShown)
             #expect(app.isBackdropShownForPhoto)
 
             // Leaving the camera hides it again, and the preference is untouched.
-            app.selectedTab = .objects
+            app.finishTakingPhoto()
             #expect(!app.workspace.isBackdropShown)
             #expect(app.backdropVisibilityPreference == .hideBetweenPhotos)
             #expect(UserDefaults.standard.string(forKey: key) == BackdropVisibility.hideBetweenPhotos.rawValue)
 
             // Cancelling a countdown keeps it up for a retry.
-            app.selectedTab = .photos
+            app.beginTakingPhoto()
             app.showBackdropForFraming()
             app.cancelCapture()
             #expect(app.workspace.isBackdropShown)

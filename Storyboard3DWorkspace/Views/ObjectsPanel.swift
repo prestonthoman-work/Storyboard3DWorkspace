@@ -25,9 +25,10 @@ struct ObjectsPanel: View {
                                 .help("Prompts are turned into objects by Claude.")
                         }
                     } content: {
-                        CatalogTray()
-                        CharacterTray()
-                        ModelImportButton()
+                        Group {
+                            CatalogTray()
+                            CharacterTray()
+                            ModelImportButton()
                         PromptField(placeholder: appModel.isSampleMode ? "Or describe one, like a red house" : "Or describe one, like a park bench",
                                     text: $appModel.objectPrompt,
                                     isWorking: appModel.isGeneratingObject,
@@ -47,6 +48,9 @@ struct ObjectsPanel: View {
                         } else if let note = appModel.objectNote {
                             StatusMessage(note)
                         }
+                        }
+                        .disabled(!appModel.canAddObjects)
+                        .opacity(appModel.canAddObjects ? 1 : 0.5)
                         ClaudeKeyButton()
                     }
 
@@ -110,6 +114,12 @@ struct ObjectsPanel: View {
                             ObjectThumbnail(object: object, isSelected: isSelected)
                             Text(object.name)
                                 .lineLimit(1)
+                            if appModel.isProtected(object.id) {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityLabel("Locked")
+                            }
                             Spacer(minLength: 8)
                             Text(appModel.keyframeMembership(of: object.id))
                                 .font(.caption)
@@ -145,7 +155,16 @@ struct ObjectsPanel: View {
 
     /// Edits for the selected object, right under its row.
     private func selectedActions(for object: AppModel.ObjectSummary) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isProtected = appModel.isProtected(object.id)
+        return VStack(alignment: .leading, spacing: 12) {
+            if isProtected {
+                Label(appModel.isSceneLocked ? "The scene is locked, so this can't be moved or changed."
+                                             : "Locked, so it can't be moved or changed. Unlock it to edit.",
+                      systemImage: "lock.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if appModel.canRecolorSelectedObject {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline) {
@@ -159,11 +178,14 @@ struct ObjectsPanel: View {
                     ColorSwatches(selected: object.recipe.colorName) { appModel.recolorSelectedObject($0) }
                 }
             }
-            if object.recipe.characterKind != nil {
-                CharacterInspector()
-            } else if !appModel.characters.isEmpty {
-                HoldControls(object: object)
+            Group {
+                if object.recipe.characterKind != nil {
+                    CharacterInspector()
+                } else if !appModel.characters.isEmpty {
+                    HoldControls(object: object)
+                }
             }
+            .disabled(isProtected)
 
             ViewThatFits(in: .horizontal) {
                 actionButtons(for: object).labelStyle(.titleAndIcon)
@@ -183,15 +205,18 @@ struct ObjectsPanel: View {
             Button("Duplicate", systemImage: "plus.square.on.square") {
                 appModel.duplicateSelectedObject()
             }
+            .disabled(!appModel.canAddObjects)
             Button("Replace", systemImage: "arrow.triangle.2.circlepath") {
                 Task { await appModel.replaceSelectedObject() }
             }
-            .disabled(!appModel.canGenerateObject)
+            .disabled(!appModel.canGenerateObject || appModel.isProtected(object.id))
             .help("Type a description above, then replace this object with it. It keeps its place and keyframes.")
             Spacer(minLength: 0)
+            ObjectLockButton(id: object.id, showsTitle: true)
             Button("Delete", systemImage: "trash", role: .destructive) {
                 appModel.deleteSelectedObject()
             }
+            .disabled(appModel.isProtected(object.id))
         }
     }
 }

@@ -23,6 +23,7 @@ struct Storyboard3DWorkspaceApp: App {
         GravitySurfaceComponent.registerComponent()
         ObjectGravitySystem.registerSystem()
         PlacedObjectComponent.registerComponent()
+        LockedObjectComponent.registerComponent()
         CharacterPoseComponent.registerComponent()
         CharacterRigComponent.registerComponent()
         JointComponent.registerComponent()

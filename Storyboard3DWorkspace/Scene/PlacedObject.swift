@@ -13,3 +13,7 @@ typealias ObjectID = UUID
 struct PlacedObjectComponent: Component {
     var id: ObjectID
 }
+
+/// Marks a placed object that's locked (on its own, or by Lock Scene): it can be selected to
+/// look at, but not grabbed, turned, resized, or posed.
+struct LockedObjectComponent: Component {}

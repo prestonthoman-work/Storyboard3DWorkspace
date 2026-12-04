@@ -10,6 +10,8 @@ import SwiftUI
 struct ContentView: View {
 
     @Environment(AppModel.self) private var appModel
+    /// The launch logo is on screen. It plays once per launch, over the projects panel.
+    @State private var showsLaunchLogo = false
 
     var body: some View {
         Group {
@@ -20,6 +22,16 @@ struct ContentView: View {
             }
         }
         .frame(width: UI.panelSize.width, height: UI.panelSize.height)
+        .overlay {
+            if showsLaunchLogo {
+                LaunchLogoOverlay { showsLaunchLogo = false }
+            }
+        }
+        .onAppear {
+            guard !appModel.hasPlayedLaunchLogo, appModel.immersiveSpaceState == .closed else { return }
+            appModel.hasPlayedLaunchLogo = true
+            showsLaunchLogo = true
+        }
         .task {
             await appModel.loadDefaultBackgroundIfNeeded()
         }

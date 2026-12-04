@@ -18,6 +18,8 @@ enum InteractionStyle {
     static let tilt = UIColor(red: 0.96, green: 0.74, blue: 0.40, alpha: 1)
     /// Resize handle and neutral marks.
     static let neutral = UIColor.white
+    /// Something locked: selected to look at, but not editable.
+    static let locked = UIColor(red: 0.78, green: 0.74, blue: 0.68, alpha: 1)
 
     /// How strongly handles show. Idle handles stay quiet so they never compete with the set.
     enum Emphasis {

@@ -38,6 +38,8 @@ struct ProjectState: Codable, Equatable {
         var lookTarget: ObjectID?
         /// Whether this character walks when it moves between keyframes. Optional so older projects load.
         var walks: Bool?
+        /// Protected from editing on its own (Lock Object). Optional so older projects load.
+        var isLocked: Bool?
     }
 
     struct KeyframeState: Codable, Equatable {
@@ -73,6 +75,9 @@ struct ProjectState: Codable, Equatable {
     var selectedKeyframeID: Keyframe.ID?
     var photos: [Photo]
     var primaryPhotoIDs: [Keyframe.ID: CapturedPhoto.ID]
+    /// Lock Scene: every object is protected from editing, whatever its own lock says.
+    /// Optional so older projects load.
+    var isSceneLocked: Bool? = nil
 
     /// A new project: the Grass base at the default size, and nothing else.
     static let empty = ProjectState(

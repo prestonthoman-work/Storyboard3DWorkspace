@@ -5,10 +5,13 @@
 
 import SwiftUI
 
-/// The storyboard: every shot as a panel, four to a row, grouped by scene and labeled the way
-/// storyboard artists do (1A, 1B, 1C, then 2A when a new scene starts). Above it, playback
-/// and a slim timeline for timing. The Library shows every photo in the project.
-/// Opens with the Animate tab.
+/// The storyboard, beside the control panel: every shot as a picture, four to a row, grouped
+/// by scene and labeled the way storyboard artists do (1A, 1B, 1C, then 2A when a new scene
+/// starts). Above them, playback and a slim timeline.
+///
+/// Choosing a shot puts the whole set back to that moment: where everything stands and how
+/// every character is posed. Changes then save into that shot; Add Shot keeps the set as it
+/// is now as a new one. Less common controls (new scene, loop, present, export) are in More.
 struct TimelineWindow: View {
     static let windowID = "timeline"
 
@@ -17,21 +20,15 @@ struct TimelineWindow: View {
     private var animator: KeyframeAnimator { appModel.animator }
 
     var body: some View {
-        @Bindable var appModel = appModel
-
         VStack(alignment: .leading, spacing: 16) {
             header
 
-            switch appModel.storyboardMode {
-            case .library:
-                PhotoLibraryView()
-            case .storyboard:
-                if animator.timeline.keyframes.isEmpty {
-                    emptyState
-                } else {
-                    playback
-                    StoryboardSheet()
-                }
+            if animator.timeline.keyframes.isEmpty {
+                emptyState
+            } else {
+                playback
+                StoryboardSheet()
+                ExportStatus()
             }
         }
         .padding(.horizontal, 32)
@@ -42,33 +39,21 @@ struct TimelineWindow: View {
     }
 
     private var header: some View {
-        @Bindable var appModel = appModel
-
-        return HStack(alignment: .center, spacing: 16) {
-            Text(appModel.projectName)
-                .font(.title2.weight(.semibold))
-                .lineLimit(1)
-
-            Picker("View", selection: $appModel.storyboardMode) {
-                Text("Storyboard").tag(AppModel.StoryboardMode.storyboard)
-                Text("Library  \(appModel.photos.photos.count)").tag(AppModel.StoryboardMode.library)
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Storyboard")
+                    .font(.title2.weight(.bold))
+                Text("Choose a shot to see that moment in the set.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
 
             Spacer(minLength: 12)
 
-            if appModel.storyboardMode == .storyboard {
-                PlayStoryboardButton()
-                Button("New Scene", systemImage: "rectangle.stack.badge.plus") {
-                    withAnimation(.snappy) { appModel.addScene() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(animator.timeline.keyframes.isEmpty)
-                .help("Start scene \(animator.timeline.scenes.count + 1) with a new shot of the set as it is now")
-                AddKeyframeButton()
-                    .keyboardShortcut("k", modifiers: [])
-            }
+            PlayButton()
+            AddKeyframeButton()
+                .keyboardShortcut("k", modifiers: [])
+            MoreMenu()
         }
     }
 
@@ -77,8 +62,8 @@ struct TimelineWindow: View {
             HStack(spacing: 16) {
                 KeyframeTransport(showsShortcuts: true)
                 Spacer(minLength: 8)
-                KeyframeStatusLine()
-                    .frame(maxWidth: 420, alignment: .trailing)
+                ShotEditingStatus()
+                    .frame(maxWidth: 520, alignment: .trailing)
             }
             TimelineTrack()
         }
@@ -90,25 +75,30 @@ struct TimelineWindow: View {
     private var emptyState: some View {
         EmptyState(symbol: "rectangle.split.2x2",
                    title: "No shots yet",
-                   message: "Arrange the set, then add a shot to save it as panel 1A. Move things and add another, and playback glides between them.") {
+                   message: "Arrange the set, then add a shot to save that moment as panel 1A. Move things and add another, and playback glides between them.") {
             AddKeyframeButton(title: "Add First Shot")
                 .controlSize(.large)
         }
     }
 }
 
-/// Plays the storyboard full screen, photo by photo.
-private struct PlayStoryboardButton: View {
+/// Play and Pause, labeled.
+private struct PlayButton: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Present", systemImage: "play.rectangle") {
-            openWindow(id: StoryboardViewer.windowID)
+        let animator = appModel.animator
+        Button {
+            animator.togglePlayback()
+        } label: {
+            Label(animator.isPlaying ? "Pause" : "Play", systemImage: animator.isPlaying ? "pause.fill" : "play.fill")
+                .frame(minWidth: 76)
         }
         .buttonStyle(.bordered)
-        .disabled(appModel.slideshowCoverage.withPhoto == 0)
-        .help("Watch the storyboard full screen, shot by shot. Needs at least one photo.")
+        .controlSize(.large)
+        .disabled(!animator.timeline.canPlay)
+        .keyboardShortcut(.space, modifiers: [])
+        .help(animator.timeline.canPlay ? "Play the shots in order (Space)" : "Add a second shot to play")
     }
 }
 
@@ -124,7 +114,46 @@ struct AddKeyframeButton: View {
             Label(title ?? "Add Shot", systemImage: "plus")
         }
         .buttonStyle(.borderedProminent)
+        .controlSize(.large)
         .help("Save the set as it is now as a new shot after the selected one (K)")
+    }
+}
+
+/// The less common storyboard controls.
+private struct MoreMenu: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        @Bindable var animator = appModel.animator
+        @Bindable var exports = appModel.exports
+
+        Menu {
+            Section {
+                Toggle("Loop Playback", systemImage: "repeat", isOn: $animator.isLooping)
+                Button("New Scene", systemImage: "rectangle.stack.badge.plus") {
+                    withAnimation(.snappy) { appModel.addScene() }
+                }
+                .disabled(appModel.animator.timeline.keyframes.isEmpty)
+                Button("Present Full Screen", systemImage: "play.rectangle") {
+                    openWindow(id: StoryboardViewer.windowID)
+                }
+                .disabled(appModel.slideshowCoverage.withPhoto == 0)
+            }
+            Menu("Export", systemImage: "square.and.arrow.up") {
+                ExportItems()
+            }
+            .disabled(appModel.animator.timeline.keyframes.isEmpty || exports.isExporting)
+        } label: {
+            if exports.isExporting {
+                ProgressView()
+            } else {
+                Label("More", systemImage: "ellipsis")
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonBorderShape(.circle)
+        .help("Loop, start a new scene, present full screen, or export")
     }
 }
 
@@ -144,7 +173,7 @@ private struct StoryboardSheet: View {
                         SceneSection(scene: scene)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             }
             .scrollIndicators(.automatic)
             // Keep the selected shot in view as playback moves through the shots.
@@ -214,7 +243,8 @@ private struct SceneTitleField: View {
     }
 }
 
-/// One storyboard panel: its label, the shot's picture, and its action notes underneath.
+/// One storyboard panel: its label, the shot's picture (its photo, else a preview of the
+/// moment), and its notes. The selected shot is outlined and marked "Showing in set".
 private struct StoryboardPanel: View {
     @Environment(AppModel.self) private var appModel
     let keyframe: Keyframe
@@ -224,8 +254,7 @@ private struct StoryboardPanel: View {
         let timeline = appModel.animator.timeline
         let index = timeline.index(of: keyframe.id) ?? 0
         let isSelected = keyframe.id == appModel.animator.selectedKeyframeID
-        let primary = appModel.photos.primaryPhoto(for: keyframe.id)
-        let photoCount = appModel.photos.photos(for: keyframe.id).count
+        let picture = appModel.storyboardImage(for: keyframe.id)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -238,51 +267,66 @@ private struct StoryboardPanel: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                if photoCount > 1 {
-                    Label("\(photoCount)", systemImage: "photo.stack")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Text(keyframe.time.formatted(.number.precision(.fractionLength(1))) + "s")
+                Text(keyframe.time.formatted(.number.precision(.fractionLength(1))) + " s")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.tertiary)
             }
 
             Button {
-                appModel.selectKeyframe(keyframe)
+                withAnimation(.snappy) { appModel.selectKeyframe(keyframe) }
             } label: {
                 ZStack {
                     Rectangle().fill(.white.opacity(0.05))
-                    if let primary {
-                        Image(uiImage: primary.thumbnail)
+                    if let picture {
+                        Image(uiImage: picture.image)
                             .resizable()
                             .aspectRatio(16 / 9, contentMode: .fill)
+                            .transition(.opacity)
                     } else {
-                        VStack(spacing: 6) {
-                            Image(systemName: "camera")
-                                .font(.title3.weight(.light))
-                            Text("No photo yet")
-                                .font(.caption)
-                        }
-                        .foregroundStyle(.tertiary)
+                        ProgressView()
                     }
                 }
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isSelected ? Color.accentColor : .white.opacity(0.22), lineWidth: isSelected ? 3 : 1)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(alignment: .topLeading) {
+                    if isSelected {
+                        Label("Showing in set", systemImage: "eye.fill")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor, in: Capsule())
+                            .padding(6)
+                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    }
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(alignment: .bottomTrailing) {
+                    if let picture {
+                        Image(systemName: picture.isPhoto ? "camera.fill" : "cube.transparent")
+                            .font(.caption2)
+                            .padding(6)
+                            .background(.black.opacity(0.45), in: Circle())
+                            .padding(6)
+                            .help(picture.isPhoto ? "Photo" : "Preview. Take a photo to replace it.")
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(isSelected ? Color.accentColor : .white.opacity(0.22), lineWidth: isSelected ? 4 : 1)
+                }
+                .shadow(color: isSelected ? Color.accentColor.opacity(0.45) : .clear, radius: 12)
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .animation(.smooth, value: picture?.image)
             }
             .buttonStyle(.plain)
-            .hoverEffect()
+            .hoverEffect(.lift)
+            .help("Show this moment in the set")
 
             Text(keyframe.note.isEmpty ? "No notes" : keyframe.note)
                 .font(.callout)
                 .foregroundStyle(keyframe.note.isEmpty ? .tertiary : .secondary)
                 .lineLimit(3, reservesSpace: true)
         }
+        .animation(.snappy, value: isSelected)
         .draggable(keyframe.id.uuidString)
         .dropDestination(for: String.self) { items, _ in
             guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
@@ -319,6 +363,97 @@ private struct StoryboardPanel: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Shot \(label.code)\(keyframe.shotType.map { ", \($0.name)" } ?? "")\(keyframe.note.isEmpty ? "" : ", \(keyframe.note)")")
+        .accessibilityHint("Shows this moment in the set")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+// MARK: Export
+
+/// Export choices: an animatic, a slideshow video, a printable sheet, or a shot list.
+private struct ExportItems: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        @Bindable var exports = appModel.exports
+
+        Section {
+            Button("Export Animatic", systemImage: "video.badge.waveform") {
+                appModel.exportAnimatic()
+            }
+            .disabled(!appModel.canExportAnimatic)
+            if appModel.captureLook.depthOfField != nil {
+                Toggle("Depth of Field (slower)", isOn: $exports.animaticDepthOfField)
+            }
+        } header: {
+            Text("Animatic Video")
+        } footer: {
+            Text("The animation as film: objects move while the camera glides between your shots' photo angles.")
+        }
+        Section("Slideshow Video") {
+            Picker("Seconds per Shot", selection: $exports.slideshowSecondsPerShot) {
+                ForEach([1.0, 1.5, 2, 3, 4, 5], id: \.self) { seconds in
+                    Text(seconds.formatted(.number.precision(.fractionLength(0...1))) + " s").tag(seconds)
+                }
+            }
+            Toggle("Crossfade", isOn: $exports.slideshowCrossfade)
+            Toggle("Shot Captions", isOn: $exports.slideshowCaptions)
+            Button("Export Slideshow", systemImage: "film") {
+                Task { await appModel.exportSlideshow() }
+            }
+            .disabled(appModel.slideshowCoverage.withPhoto == 0)
+        }
+        Section("Storyboard Sheet (PDF)") {
+            Picker("Shots per Page", selection: $exports.sheetLayout) {
+                ForEach(StoryboardSheetExporter.Layout.allCases) { layout in
+                    Text(layout.label).tag(layout)
+                }
+            }
+            Toggle("Include Notes", isOn: $exports.sheetIncludesNotes)
+            Button("Export Storyboard Sheet", systemImage: "doc.richtext") {
+                appModel.exportStoryboardSheet()
+            }
+        }
+        Section {
+            Toggle("Crop to Frame Shape", isOn: $exports.cropsToFrameShape)
+        } footer: {
+            Text("Videos and the sheet take the camera's frame shape (\(appModel.captureLook.format.label)) instead of 16:9 with bars.")
+        }
+        Section {
+            Button("Export Shot List", systemImage: "tablecells") {
+                appModel.exportShotList()
+            }
+        } header: {
+            Text("Shot List (CSV)")
+        }
+    }
+}
+
+/// After exporting: progress, a way to share the file, or what went wrong.
+private struct ExportStatus: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        let exports = appModel.exports
+
+        if let progress = exports.animaticProgress {
+            HStack(spacing: 12) {
+                ProgressView(value: progress)
+                    .frame(maxWidth: .infinity)
+                Text("Rendering animatic · \(Int(progress * 100))%")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Button("Cancel") { appModel.cancelAnimatic() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        } else if let error = exports.exportError {
+            StatusMessage(error, kind: .error)
+        } else if let file = exports.exportedFile {
+            ShareLink(item: file.url) {
+                Label(file.shareTitle, systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.bordered)
+        }
     }
 }

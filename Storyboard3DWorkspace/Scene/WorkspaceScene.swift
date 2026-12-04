@@ -32,7 +32,8 @@ final class WorkspaceScene {
     let objectsContainer = Entity()
     /// Spins the base and everything on it, without disturbing where the base is placed.
     let turntable = Entity()
-    private let turntableGrip = Turntable.makeGrip()
+    /// The rim you spin the base by, with its markings, and the fixed bezel and pointer around it.
+    let rim = TurntableRim()
     /// A brass pull at the base's edge, turned toward the viewer: drag it to slide the whole set.
     /// Never in photos.
     let moveGrip = WorkspaceScene.makeMoveGrip()
@@ -116,9 +117,11 @@ final class WorkspaceScene {
         turntable.name = "Turntable"
         turntable.components.set(TurntableComponent())
         baseAnchor.addChild(turntable)
-        baseAnchor.addChild(turntableGrip)
+        turntable.addChild(rim.grip)
+        baseAnchor.addChild(rim.bezel)
         moveGripPivot.name = "MoveGripPivot"
         moveGripPivot.addChild(moveGrip)
+        moveGripPivot.addChild(rim.marks)
         baseAnchor.addChild(moveGripPivot)
         turntable.addChild(baseHolder)
         objectsContainer.name = "Objects"
@@ -439,12 +442,12 @@ final class WorkspaceScene {
         let surface = content.components[BaseSurfaceComponent.self]?.height ?? bounds.max.y
         let height = (surface - bounds.min.y) * scale
         objectsContainer.position = [0, height, 0]
-        // The grip is modeled for a 1 m base; match its size and height to this one.
-        turntableGrip.scale = [size, height / 0.04, size]
+        // The rim's markings keep their own size whatever the base's size.
+        rim.build(radius: size / 2, height: height)
         objectsContainer.components.set(GravitySurfaceComponent(baseRadius: size / 2, baseHeight: height))
         // The backdrop keeps to the base itself, about where a figure's middle is.
         backdrop.components[ViewerFacingBackdropComponent.self]?.footprint = (size / 2, height + 0.08)
-        moveGrip.position = [0, height * 0.5, size / 2 + 0.028]
+        moveGrip.position = [0, height * 0.45, size / 2 + 0.036]
     }
 
     // MARK: Objects
@@ -477,6 +480,8 @@ final class WorkspaceScene {
         copy.position += SIMD3<Float>(0.05, 0, 0.03)
         copy.isEnabled = true
         copy.components.set(PlacedObjectComponent(id: id))
+        // A copy starts unlocked, whatever the original was.
+        copy.components.remove(LockedObjectComponent.self)
         objectsContainer.addChild(copy)
         configureInteraction(for: copy)
         objects.append(copy)
@@ -527,7 +532,14 @@ final class WorkspaceScene {
     func showSelection(on object: Entity?) {
         selectionIndicator.removeFromParent()
         handles.setTarget(object)
+        let locked = object.map(isLocked) ?? false
+        handles.isLocked = locked
         guard let object else { return }
+        // A locked object's disc is a quiet warm gray, and it has no handles.
+        selectionIndicator.model?.materials = [
+            locked ? InteractionStyle.unlit(InteractionStyle.locked, opacity: 0.4)
+                   : InteractionStyle.unlit(InteractionStyle.selection, opacity: InteractionStyle.selectionDiscOpacity(isHeld: false))
+        ]
         // The collision box reflects the object's resting size even while it's popping in.
         let bounds = object.components[CollisionComponent.self]?.shapes.first?.bounds
             ?? Self.geometryBounds(of: object) ?? BoundingBox()
@@ -644,6 +656,15 @@ final class WorkspaceScene {
     /// (move, rotate, two-handed scale) treat it as a single piece.
     private func configureInteraction(for object: Entity) {
         let shape = interactionShape(for: object)
+        object.components.set(ObjectGravityComponent())
+        // A locked object can still be looked at and selected, but not grabbed.
+        if object.components.has(LockedObjectComponent.self) {
+            object.components.remove(ManipulationComponent.self)
+            object.components.set(InputTargetComponent())
+            object.components.set(CollisionComponent(shapes: [shape]))
+            object.components.set(HoverEffectComponent(.spotlight(.default)))
+            return
+        }
         ManipulationComponent.configureEntity(
             object,
             hoverEffect: .spotlight(.default),
@@ -661,7 +682,24 @@ final class WorkspaceScene {
             manipulation.dynamics.inertia = .zero
             object.components.set(manipulation)
         }
-        object.components.set(ObjectGravityComponent())
+    }
+
+    /// Locks or unlocks an object: locked, it can't be grabbed, turned, or resized, but it can
+    /// still be selected to look at.
+    func setLocked(_ locked: Bool, on object: Entity) {
+        guard locked != object.components.has(LockedObjectComponent.self) else { return }
+        if locked {
+            object.components.set(LockedObjectComponent())
+        } else {
+            object.components.remove(LockedObjectComponent.self)
+        }
+        let gravity = object.components[ObjectGravityComponent.self]
+        configureInteraction(for: object)
+        if let gravity { object.components.set(gravity) }
+    }
+
+    func isLocked(_ object: Entity) -> Bool {
+        object.components.has(LockedObjectComponent.self)
     }
 
     func setHeld(_ isHeld: Bool, for entity: Entity) {
@@ -716,6 +754,34 @@ final class WorkspaceScene {
         turntable.orientation = simd_quatf(angle: angle, axis: [0, 1, 0])
         turntable.components.set(spin)
         turntableDrag = nil
+        rim.setActive(false)
+    }
+
+    /// What the base's dial reads under its pointer, in whole degrees (0..<360).
+    var baseDialDegrees: Double {
+        let pointer = 2 * atan2(moveGripPivot.orientation.imag.y, moveGripPivot.orientation.real)
+        return AppModel.dialDegrees(baseSpin - pointer)
+    }
+
+    /// True while the base is spinning, by hand or coasting.
+    var isBaseTurning: Bool {
+        guard let spin = turntable.components[TurntableComponent.self] else { return false }
+        return spin.isDragging || spin.velocity != 0
+    }
+
+    /// A camera for shot previews: a three-quarter view of the whole set from the side facing
+    /// the viewer, a little above it.
+    func previewCamera(lens: CaptureLens = .standard) -> CaptureCamera {
+        let radius = max(baseRadius, 0.1)
+        let height = objectsContainer.position.y
+        let facing = 2 * atan2(moveGripPivot.orientation.imag.y, moveGripPivot.orientation.real)
+        let distance = radius * 2.25
+        let elevation: Float = 0.5
+        let local = SIMD3(sin(facing) * cos(elevation), sin(elevation), cos(facing) * cos(elevation)) * distance
+            + SIMD3(0, height, 0)
+        let target = SIMD3<Float>(0, height + 0.03, 0)
+        return .looking(from: baseAnchor.convert(position: local, to: nil),
+                        at: baseAnchor.convert(position: target, to: nil), lens: lens)
     }
 
     /// Spins the base to follow a pinch on its edge at `point` (world space).
@@ -733,7 +799,8 @@ final class WorkspaceScene {
             spin.velocity = 0
             turntable.components.set(spin)
             turntableDrag = (pointerAngle, now)
-            SoundEffects.play(.grab, on: turntableGrip, gain: -16)
+            SoundEffects.play(.grab, on: rim.grip, gain: -16)
+            rim.setActive(true)
             return true
         }
 
@@ -754,6 +821,7 @@ final class WorkspaceScene {
 
     /// Lets go of the base; a quick swipe coasts to a stop.
     func endTurntableDrag() {
+        rim.setActive(false)
         guard var spin = turntable.components[TurntableComponent.self] else { return }
         // A slow release, or one after holding still, just stops.
         let heldStill = turntableDrag.map { Date.now.timeIntervalSince($0.time) > 0.12 } ?? true

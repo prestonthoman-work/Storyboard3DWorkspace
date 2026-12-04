@@ -43,9 +43,17 @@ struct ObjectLabelSystem: System {
 /// The tag itself: the object's name on a small glass capsule.
 struct ObjectNameTag: View {
     let name: String
+    var isLocked = false
 
     var body: some View {
-        Text(name)
+        Label {
+            Text(name)
+        } icon: {
+            if isLocked {
+                Image(systemName: "lock.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
             .font(.system(size: 15, weight: .semibold, design: .rounded))
             .lineLimit(1)
             .padding(.horizontal, 12)

@@ -5,9 +5,9 @@
 
 import SwiftUI
 
-/// Floats above the selected object in the scene, so common edits don't need a trip
-/// back to the panel: duplicate, recolor, delete, and deselect, plus a way to open the
-/// object's full settings in the panel.
+/// Floats above the selected object in the scene. It always shows the object's name, its lock
+/// (and the way to change it), and Pose for characters. While customizing it adds duplicate,
+/// recolor, delete, and a way to open the object's full settings in the panel.
 struct ObjectToolbar: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.openWindow) private var openWindow
@@ -15,9 +15,15 @@ struct ObjectToolbar: View {
 
     var body: some View {
         if let selected = appModel.selectedObject {
+            let isProtected = appModel.isProtected(selected.id)
+
             VStack(spacing: 8) {
-                if isShowingColors {
+                if isShowingColors && appModel.isCustomizing && !isProtected {
                     colorRow(selected: selected.recipe.colorName)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if isProtected {
+                    lockNote
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 HStack(spacing: 4) {
@@ -32,23 +38,29 @@ struct ObjectToolbar: View {
                         }
                         .help("Pose this character in the Pose Studio")
                     }
-                    Button("Duplicate", systemImage: "plus.square.on.square") {
-                        appModel.duplicateSelectedObject()
-                    }
-                    if appModel.canRecolorSelectedObject {
-                        Button("Color", systemImage: "paintpalette") {
-                            withAnimation(.snappy) { isShowingColors.toggle() }
+                    if appModel.isCustomizing {
+                        Button("Duplicate", systemImage: "plus.square.on.square") {
+                            appModel.duplicateSelectedObject()
                         }
-                        .symbolVariant(isShowingColors ? .fill : .none)
-                        .help("Change color (or double-tap the object)")
+                        .disabled(!appModel.canAddObjects)
+                        if selected.recipe.canRecolor {
+                            Button("Color", systemImage: "paintpalette") {
+                                withAnimation(.snappy) { isShowingColors.toggle() }
+                            }
+                            .symbolVariant(isShowingColors ? .fill : .none)
+                            .disabled(isProtected)
+                            .help("Change color (or double-tap the object)")
+                        }
+                        Button("Show in Panel", systemImage: "slider.horizontal.3") {
+                            appModel.showSelectedObjectInPanel()
+                        }
+                        .help("Open this object's settings in Customize")
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            appModel.deleteSelectedObject()
+                        }
+                        .disabled(isProtected)
                     }
-                    Button("Show in Panel", systemImage: "slider.horizontal.3") {
-                        appModel.showSelectedObjectInPanel()
-                    }
-                    .help("Open this object's settings in the Objects tab")
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        appModel.deleteSelectedObject()
-                    }
+                    ObjectLockButton(id: selected.id)
                     Button("Done", systemImage: "xmark") {
                         appModel.selectObject(nil)
                     }
@@ -59,8 +71,31 @@ struct ObjectToolbar: View {
                 .padding(6)
                 .glassBackgroundEffect(in: Capsule())
             }
+            .animation(.snappy, value: isProtected)
             .onChange(of: appModel.selectedObjectID) { isShowingColors = false }
         }
+    }
+
+    /// Why it won't move, and the way to change that.
+    private var lockNote: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.fill")
+                .foregroundStyle(.orange)
+                .symbolEffect(.bounce, value: appModel.lockNudge)
+            Text(appModel.isSceneLocked ? "Scene locked" : "Locked")
+                .font(.callout.weight(.semibold))
+            if appModel.isSceneLocked {
+                Button("Unlock Scene") {
+                    withAnimation(.snappy) { appModel.setSceneLocked(false) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .glassBackgroundEffect(in: Capsule())
+        .accessibilityElement(children: .combine)
     }
 
     private func colorRow(selected: String?) -> some View {
