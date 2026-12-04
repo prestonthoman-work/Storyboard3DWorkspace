@@ -95,7 +95,26 @@ private struct ShotCard: View {
     }
 }
 
-/// A shot's picture: its photo, or a preview of the moment until it has one.
+/// Stands in for a shot that hasn't been photographed yet.
+struct NoPhotoPlaceholder: View {
+    var shotType: ShotType?
+    /// Smaller text, for storyboard thumbnails.
+    var compact = false
+
+    var body: some View {
+        VStack(spacing: compact ? 4 : 8) {
+            Image(systemName: "camera.viewfinder")
+                .font(compact ? .title2 : .largeTitle)
+                .foregroundStyle(.tertiary)
+            Text(shotType.map { "\($0.name) · no photo yet" } ?? "No photo yet")
+                .font(compact ? .caption2 : .callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(8)
+    }
+}
+
+/// A shot's picture: its photo, or a placeholder until it has one.
 struct ShotPicture: View {
     @Environment(AppModel.self) private var appModel
     let keyframeID: Keyframe.ID
@@ -108,12 +127,7 @@ struct ShotPicture: View {
         } ?? appModel.storyboardImage(for: keyframeID)
 
         PhotoFrame(image: shown?.image) {
-            VStack(spacing: 8) {
-                ProgressView()
-                Text("Preparing a preview…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+            NoPhotoPlaceholder(shotType: appModel.animator.timeline.keyframe(keyframeID)?.shotType)
         }
         .overlay(alignment: .bottomLeading) {
             if let shown {

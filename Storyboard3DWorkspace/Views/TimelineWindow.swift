@@ -298,7 +298,7 @@ private struct StoryboardPanel: View {
                             .aspectRatio(16 / 9, contentMode: .fill)
                             .transition(.opacity)
                     } else {
-                        ProgressView()
+                        NoPhotoPlaceholder(shotType: keyframe.shotType, compact: true)
                     }
                 }
                 .aspectRatio(16 / 9, contentMode: .fit)

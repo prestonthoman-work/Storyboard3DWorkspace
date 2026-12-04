@@ -209,6 +209,7 @@ final class WorkspaceScene {
         viewfinder.isEnabled = isVisible
     }
 
+
     /// Half the frame's width and height, at `viewfinderDistance`.
     static func viewfinderHalfSize(for lens: CaptureLens) -> SIMD2<Float> {
         let distance = viewfinderDistance

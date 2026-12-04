@@ -19,6 +19,7 @@ struct ImmersiveView: View {
     private static let toolbarAttachmentID = "objectToolbar"
     private static let rimReadoutAttachmentID = "rimReadout"
     private static let poseMatchAttachmentID = "poseMatch"
+    private static let cameraControlsAttachmentID = "cameraControls"
 
     var body: some View {
         RealityView { content, attachments in
@@ -39,6 +40,11 @@ struct ImmersiveView: View {
             // Lens, format, and lighting sit just under the frame, like a camera's status line.
             if let framing = attachments.entity(for: Self.framingAttachmentID) {
                 workspace.viewfinder.addChild(framing)
+            }
+            // The shutter and camera settings ride on the viewfinder, under the frame, so the
+            // whole camera moves as one.
+            if let controls = attachments.entity(for: Self.cameraControlsAttachmentID) {
+                workspace.viewfinder.addChild(controls)
             }
             // Edits for the selected object float just above it.
             if let toolbar = attachments.entity(for: Self.toolbarAttachmentID) {
@@ -89,12 +95,19 @@ struct ImmersiveView: View {
                 let half = WorkspaceScene.viewfinderHalfSize(for: appModel.captureLens)
                 framing.position = [0, -half.y - 0.014, -WorkspaceScene.viewfinderDistance]
             }
+            if let controls = attachments.entity(for: Self.cameraControlsAttachmentID) {
+                let half = WorkspaceScene.viewfinderHalfSize(for: appModel.captureLens)
+                controls.position = [0, -half.y - 0.06, -WorkspaceScene.viewfinderDistance]
+            }
         } attachments: {
             Attachment(id: Self.countdownAttachmentID) {
                 CountdownBadge()
             }
             Attachment(id: Self.framingAttachmentID) {
                 FramingLabel()
+            }
+            Attachment(id: Self.cameraControlsAttachmentID) {
+                ViewfinderControls()
             }
             Attachment(id: Self.toolbarAttachmentID) {
                 ObjectToolbar()
@@ -269,6 +282,21 @@ private struct TurntableReadout: View {
 }
 
 /// "35 mm · 2.39:1 · Golden Hour" under the viewfinder.
+/// Under the viewfinder: lighting, camera settings, and the shutter, so a photo can be set
+/// up and taken without looking away from the frame.
+private struct ViewfinderControls: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            CaptureControls()
+                .fixedSize()
+            ShutterButton(size: 56)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassBackgroundEffect(in: Capsule())
+    }
+}
+
 private struct FramingLabel: View {
     @Environment(AppModel.self) private var appModel
 

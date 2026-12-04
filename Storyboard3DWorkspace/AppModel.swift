@@ -304,7 +304,6 @@ class AppModel {
         documentChanged()
         saveNow()
         refreshProjects()
-        scheduleKeyframePreviews()
         return true
     }
 
@@ -466,7 +465,6 @@ class AppModel {
             customizeSection = .objects
         }
         refreshDemoStage()
-        scheduleKeyframePreviews()
         return true
     }
 
@@ -487,7 +485,6 @@ class AppModel {
 
     private func resetToEmptyProject() {
         isBaseConfirmed = false
-        keyframePreviews.reset()
         restore(.empty)
         photos.reset()
         undoStack.removeAll()
@@ -2211,29 +2208,13 @@ class AppModel {
         documentChanged()
     }
 
-    // MARK: Shot previews
+    // MARK: Shot pictures
 
-    /// A picture of every shot from a fixed view, for shots that don't have a photo yet.
-    let keyframePreviews = KeyframePreviews()
-    @ObservationIgnored private var previewTask: Task<Void, Never>?
-
-    /// What the storyboard shows for a shot: its photo, else its preview.
+    /// What the storyboard shows for a shot: its photo, if it has one. Shots without a photo
+    /// show a placeholder; rendering 3D previews of every shot on device was slow enough to
+    /// freeze the interface.
     func storyboardImage(for id: Keyframe.ID) -> (image: UIImage, isPhoto: Bool)? {
-        if let photo = photos.primaryPhoto(for: id) { return (photo.thumbnail, true) }
-        return keyframePreviews.image(for: id).map { ($0, false) }
-    }
-
-    /// Re-renders out-of-date shot previews once edits pause.
-    func scheduleKeyframePreviews() {
-        previewTask?.cancel()
-        previewTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
-            guard let self, !Task.isCancelled, let background = self.background else { return }
-            self.keyframePreviews.refresh(
-                timeline: self.animator.timeline, workspace: self.workspace, background: background.image,
-                appearance: self.objects.map(\.recipe), base: self.baseRecipe, baseDiameter: self.baseWidth,
-                isBusy: { [weak self] in self?.capture.isBusy ?? false || self?.animator.isPlaying ?? false })
-        }
+        photos.primaryPhoto(for: id).map { ($0.thumbnail, true) }
     }
 
     // MARK: Export
@@ -2558,7 +2539,6 @@ class AppModel {
     /// Call after any change worth keeping. Saves shortly after edits stop.
     func documentChanged() {
         guard !isRestoring else { return }
-        scheduleKeyframePreviews()
         hasUnsavedChanges = true
         saveTask?.cancel()
         saveTask = Task { [weak self] in

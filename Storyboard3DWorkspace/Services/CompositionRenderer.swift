@@ -482,6 +482,11 @@ final class CompositionRenderer {
         entity.components.remove(HoverEffectComponent.self)
         entity.components.remove(CollisionComponent.self)
         entity.components.remove(ImageBasedLightReceiverComponent.self)
+        // Photos are lit by their own preset. A point light (the lamp post's bulb) on top of
+        // the preset's directional lights makes RealityRenderer bind a misaligned light buffer,
+        // which Metal validation stops on, freezing the app under Xcode.
+        entity.components.remove(PointLightComponent.self)
+        entity.components.remove(SpotLightComponent.self)
         for child in entity.children {
             stripInteraction(from: child)
         }
