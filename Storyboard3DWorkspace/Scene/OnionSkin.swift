@@ -51,7 +51,7 @@ extension WorkspaceScene {
     }
 
     /// Ghosts are look-only: nothing to grab, tap, or fall.
-    private static func stripForGhost(_ entity: Entity) {
+    static func stripForGhost(_ entity: Entity) {
         entity.components.remove(ManipulationComponent.self)
         entity.components.remove(InputTargetComponent.self)
         entity.components.remove(HoverEffectComponent.self)

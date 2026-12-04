@@ -7,11 +7,15 @@ import SwiftUI
 
 /// A cinema-style screening of the storyboard in its own large window: each shot's
 /// primary photo with a slow push-in, crossfades between shots, and the shot number and
-/// notes as a caption. Controls fade away while it plays.
+/// notes as a caption. Controls fade away while it plays. It opens on a title card and
+/// ends on a card to watch again or share, like the end of a film.
 struct StoryboardViewer: View {
     static let windowID = "storyboard-viewer"
 
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dismissWindow) private var dismissWindow
+    private enum Phase { case title, shots, end }
+    @State private var phase = Phase.title
     @State private var index = 0
     @State private var isPlaying = true
     @State private var showsControls = true
@@ -51,6 +55,12 @@ struct StoryboardViewer: View {
                     Text("Take a photo for a shot to screen your storyboard.")
                         .foregroundStyle(.secondary)
                 }
+            } else if phase == .title {
+                titleCard
+                    .transition(.opacity)
+            } else if phase == .end {
+                endCard
+                    .transition(.opacity)
             } else {
                 let shot = shots[min(index, shots.count - 1)]
 
@@ -72,16 +82,78 @@ struct StoryboardViewer: View {
         .clipShape(RoundedRectangle(cornerRadius: 32))
         .contentShape(Rectangle())
         .onTapGesture { revealControls() }
-        .onAppear {
+        .onAppear { watchFromStart() }
+        // The title card holds for a moment, then the first shot comes up.
+        .task(id: phase) {
+            guard phase == .title else { return }
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled, phase == .title else { return }
+            withAnimation(.easeInOut(duration: 0.9)) { phase = .shots }
             startShot()
             revealControls()
         }
-        .task(id: "\(index)-\(isPlaying)-\(shots.count)") {
-            guard isPlaying, shots.count > 1 else { return }
+        .task(id: "\(index)-\(isPlaying)-\(shots.count)-\(phase)") {
+            guard phase == .shots, isPlaying, !shots.isEmpty else { return }
             try? await Task.sleep(for: .seconds(secondsPerShot))
             guard !Task.isCancelled else { return }
-            advance(by: 1, count: shots.count)
+            // Played through: the end card, instead of starting over.
+            if index >= shots.count - 1 {
+                withAnimation(.easeInOut(duration: 0.9)) { phase = .end }
+            } else {
+                advance(by: 1, count: shots.count)
+            }
         }
+    }
+
+    /// The first scene's heading, if it has one.
+    private var sceneTitle: String? {
+        let title = appModel.animator.timeline.keyframes.first?.sceneTitle ?? ""
+        return title.isEmpty ? nil : title
+    }
+
+    private var titleCard: some View {
+        VStack(spacing: 14) {
+            Text(appModel.projectName)
+                .font(.system(size: 64, weight: .bold, design: .serif))
+                .multilineTextAlignment(.center)
+            if let sceneTitle {
+                Text(sceneTitle.uppercased())
+                    .font(.title3.weight(.semibold))
+                    .tracking(6)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(48)
+    }
+
+    private var endCard: some View {
+        VStack(spacing: 28) {
+            VStack(spacing: 8) {
+                Text(appModel.projectName)
+                    .font(.system(size: 48, weight: .bold, design: .serif))
+                Text("\(shots.count) shots, storyboarded in 3D")
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.white)
+
+            HStack(spacing: 16) {
+                Button("Watch Again", systemImage: "arrow.counterclockwise") { watchFromStart() }
+                ShareVideoButton()
+                Button("Done", systemImage: "checkmark") { dismissWindow(id: Self.windowID) }
+            }
+            .controlSize(.large)
+        }
+        .padding(48)
+    }
+
+    private func watchFromStart() {
+        index = 0
+        isPlaying = true
+        zoom = 0
+        withAnimation(.easeInOut(duration: 0.6)) { phase = .title }
     }
 
     private func caption(for shot: Shot, total: Int) -> some View {
@@ -171,6 +243,31 @@ struct StoryboardViewer: View {
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled, isPlaying else { return }
             showsControls = false
+        }
+    }
+}
+
+/// Share the storyboard as a video: makes the slideshow first if there isn't one yet.
+private struct ShareVideoButton: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        let exports = appModel.exports
+        if let file = exports.exportedFile {
+            ShareLink(item: file.url) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(.borderedProminent)
+        } else if exports.isExporting {
+            ProgressView("Making video…")
+        } else {
+            Button {
+                Task { await appModel.exportSlideshow() }
+            } label: {
+                Label("Make Video", systemImage: "film")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(appModel.slideshowCoverage.withPhoto == 0)
         }
     }
 }

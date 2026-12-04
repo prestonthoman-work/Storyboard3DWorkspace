@@ -314,7 +314,7 @@ class AppModel {
         return projects.first { $0.id == id }
     }
 
-    private static let demoProjectKey = "demoProjectID"
+    static let demoProjectKey = "demoProjectID"
 
     /// Opens the prepared demo, making it first if it doesn't exist yet (or `fresh` is set,
     /// which replaces the old one with a new copy). Returns false if it couldn't be opened.
@@ -325,10 +325,12 @@ class AppModel {
             if currentProject?.id == existing.id {
                 guard saveNow() else { return false }
             }
+            UserDefaults.standard.removeObject(forKey: Self.demoStageKey(existing.id))
             deleteProject(existing.id)
         }
         guard await createProject(from: .walkHome), let id = currentProject?.id else { return false }
         UserDefaults.standard.set(id.uuidString, forKey: Self.demoProjectKey)
+        refreshDemoStage()
         return true
     }
 
@@ -463,6 +465,7 @@ class AppModel {
             isCustomizing = true
             customizeSection = .objects
         }
+        refreshDemoStage()
         scheduleKeyframePreviews()
         return true
     }
@@ -1934,6 +1937,10 @@ class AppModel {
                 photos.setPrimary(photo)
                 focusedKeyframePhotoID = photo.id
                 capture.status = .attached(keyframeNumber: target.number)
+                // It visibly leaves the viewfinder and lands on its shot.
+                workspace.flyPhoto(shot.image, lens: shot.lens)
+                photoLanding = PhotoLanding(keyframeID: target.keyframe.id, count: (photoLanding?.count ?? 0) + 1)
+                demoPhotoTaken()
             } else {
                 capture.status = .libraryOnly
             }
@@ -1995,6 +2002,8 @@ class AppModel {
     /// Call after any edit to the scene. Once held or falling objects settle, the
     /// arrangement is saved into the selected keyframe.
     func sceneEdited() {
+        // A pose close enough to the demo's target snaps onto it before it's saved.
+        checkDemoPoseMatch()
         autoSaveTask?.cancel()
         autoSaveTask = Task { [weak self] in
             // Let gravity finish so the saved pose is where things come to rest (at most ~2 s).
@@ -2193,7 +2202,7 @@ class AppModel {
     }
 
     /// Finishes a pending auto-save right away instead of waiting for objects to settle.
-    private func flushAutoSave() {
+    func flushAutoSave() {
         guard autoSaveTask != nil else { return }
         autoSaveTask?.cancel()
         autoSaveTask = nil
@@ -2353,6 +2362,37 @@ class AppModel {
         exports.invalidate()
         documentChanged()
     }
+
+    // MARK: Demo guide
+
+    /// How far the viewer has got through the prepared demo. The rest is in AppModel+Demo.swift.
+    enum DemoStage: String {
+        /// The shots haven't been played for the viewer yet.
+        case intro
+        /// The viewer's shot is waiting for its character to be posed to match the target.
+        case pose
+        /// Posed: the viewer's shot is waiting for its photo.
+        case photo
+        /// Every shot has a photo, and the finished storyboard has been shown.
+        case finished
+    }
+
+    /// Where the open demo is. Nil for every other project.
+    var demoStage: DemoStage?
+    /// The intro playback, while it runs.
+    @ObservationIgnored var demoIntroTask: Task<Void, Never>?
+    /// Rendering the demo's ready-made photos.
+    var isPreparingDemoPhotos = false
+    /// Changes when the finished storyboard should be presented, so the panel can open it.
+    var finishedFilmRequest = 0
+
+    /// The last photo filed onto a shot, so its storyboard panel can pop.
+    struct PhotoLanding: Equatable {
+        let keyframeID: Keyframe.ID
+        let count: Int
+    }
+
+    var photoLanding: PhotoLanding?
 
     // MARK: Undo
 
@@ -2516,7 +2556,7 @@ class AppModel {
     private(set) var saveError: String?
 
     /// Call after any change worth keeping. Saves shortly after edits stop.
-    private func documentChanged() {
+    func documentChanged() {
         guard !isRestoring else { return }
         scheduleKeyframePreviews()
         hasUnsavedChanges = true

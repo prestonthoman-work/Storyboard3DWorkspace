@@ -21,6 +21,7 @@ import UIKit
 final class WorkspaceScene {
     static let selectionIndicatorName = "SelectionIndicator"
     static let onionSkinName = "OnionSkin"
+    static let poseTargetName = "PoseTarget"
     static let moveGripName = "BaseMoveGrip"
     /// Wide enough to feel unlimited, while preventing objects from collapsing to nothing.
     static let scaleRange: ClosedRange<Float> = 0.02...50
@@ -59,6 +60,13 @@ final class WorkspaceScene {
     let onionRoot = Entity()
     /// What the ghosts currently show, so they're only rebuilt when it changes.
     var onionSkinKey: OnionSkinKey?
+    /// The outline of a pose to match. Like the onion skin, it shares the objects' space
+    /// and is stripped from every capture.
+    let poseTargetRoot = Entity()
+    /// Floats over the pose target's head, for its match readout.
+    let poseTargetLabelAnchor = Entity()
+    /// What the pose target currently shows, so it's only rebuilt when it changes.
+    var poseTargetKey: PoseTargetKey?
     /// Lines shown while an object snaps into line with another.
     private let guideAlongX = ModelEntity()
     private let guideAlongZ = ModelEntity()
@@ -146,6 +154,8 @@ final class WorkspaceScene {
         root.addChild(eyelinesRoot)
         onionRoot.name = Self.onionSkinName
         objectsContainer.addChild(onionRoot)
+        poseTargetRoot.name = Self.poseTargetName
+        objectsContainer.addChild(poseTargetRoot)
 
         // Snap previews: a faint line through both centers, and a faint outline where the
         // object will land if let go now.
@@ -293,6 +303,35 @@ final class WorkspaceScene {
         let fade = FromToByAnimation<Float>(from: 0.65, to: 0, duration: 0.4, timing: .easeOut, bindTarget: .opacity)
         if let animation = try? AnimationResource.generate(with: fade) {
             viewfinderFlash.playAnimation(animation)
+        }
+    }
+
+    /// The photo just taken appears in the frame, then shrinks and drops away out of view,
+    /// toward the panels, as if it's been filed into the storyboard.
+    func flyPhoto(_ image: CGImage, lens: CaptureLens) {
+        guard SceneFeedback.isEnabled,
+              let texture = try? TextureResource(image: image, options: .init(semantic: .color)) else { return }
+        let half = Self.viewfinderHalfSize(for: lens)
+        var material = UnlitMaterial()
+        material.color = .init(texture: .init(texture))
+        let card = ModelEntity(mesh: .generatePlane(width: half.x * 2, height: half.y * 2, cornerRadius: half.y * 0.04),
+                               materials: [material])
+        card.position = [0, 0, -Self.viewfinderDistance + 0.002]
+        viewfinder.addChild(card)
+
+        var landed = card.transform
+        landed.scale = SIMD3(repeating: 0.22)
+        landed.translation = [half.x * 0.35, -half.y * 1.6, -Self.viewfinderDistance + 0.06]
+        let fade = FromToByAnimation<Float>(from: 1, to: 0, duration: 0.25, timing: .easeIn,
+                                            bindTarget: .opacity, fillMode: .forwards, delay: 0.45)
+        Task { @MainActor [weak card] in
+            // Hold a beat in the frame so the picture registers.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let card else { return }
+            card.move(to: landed, relativeTo: card.parent, duration: 0.6, timingFunction: .easeIn)
+            if let animation = try? AnimationResource.generate(with: fade) { card.playAnimation(animation) }
+            try? await Task.sleep(for: .milliseconds(750))
+            card.removeFromParent()
         }
     }
 
@@ -771,6 +810,16 @@ final class WorkspaceScene {
 
     /// A camera for shot previews: a three-quarter view of the whole set from the side facing
     /// the viewer, a little above it.
+    /// A camera placed in the base's own space (x right, y up, z toward the base's front),
+    /// turned with the base, so it frames the set the same way wherever the base is.
+    func baseCamera(eye: SIMD3<Float>, target: SIMD3<Float>, lens: CaptureLens) -> CaptureCamera {
+        let facing = 2 * atan2(moveGripPivot.orientation.imag.y, moveGripPivot.orientation.real)
+        let turn = simd_quatf(angle: facing, axis: [0, 1, 0])
+        let height = SIMD3<Float>(0, objectsContainer.position.y, 0)
+        return .looking(from: baseAnchor.convert(position: turn.act(eye) + height, to: nil),
+                        at: baseAnchor.convert(position: turn.act(target) + height, to: nil), lens: lens)
+    }
+
     func previewCamera(lens: CaptureLens = .standard) -> CaptureCamera {
         let radius = max(baseRadius, 0.1)
         let height = objectsContainer.position.y

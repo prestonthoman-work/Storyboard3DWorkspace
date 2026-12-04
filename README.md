@@ -4,10 +4,14 @@ A visionOS app for planning a film shot by shot. You set up a small 3D set on a 
 
 ## The prepared scene
 
-The projects screen opens with **The Walk Home**, a ready-made scene: a front yard (house, trees, fences, a lamp post) with two characters, Leo and Ava, and four shots already blocked out with shot types and notes. **Open Scene** puts it on your table with nothing to build first. From there:
+The projects screen opens with **The Walk Home**, a ready-made scene: a front yard (house, trees, fences, a lamp post) with two characters, Leo and Ava, and four shots already blocked out with shot types and notes. **Open Scene** puts it on your table with nothing to build first.
+
+The first time the set is in place, the four shots play through once while the storyboard follows along. Shots 1–3 then get ready-made photos, rendered from fixed angles around the base. Shot 4 is left for you, marked **Your shot**: a glowing outline shows the pose Leo should take, and a match percentage (in the panel and over the outline) climbs as you pose him. Close enough, and he snaps onto the mark. Take the photo, and it shrinks out of the viewfinder and pops onto its storyboard panel. Once every shot has a photo, the storyboard plays full screen with a title card, ending on **Watch Again**, **Make Video** / **Share** and **Done**. **Watch Again** in the storyboard's **More** menu replays the opening at any time. Progress is remembered between visits and resets with **Start Over**.
+
+From there:
 
 - **Explore.** Walk around the set, or pinch the brass rim of the base and drag to spin it. The rim has degree marks; the angle shows under a fixed cyan pointer while it turns, and a short hint points at the rim until the first spin.
-- **Pose.** Pick a character (in the scene or under Characters in the panel) and choose **Pose** to open the Pose Studio. Its stage has the same dial: degree marks, a fixed pointer, and the angle while you turn it.
+- **Pose.** Pick a character (in the scene or under Characters in the panel). The selected character has quick poses (Stand, Wave, Walk, Point, Crouch) in every project; choose **Pose** to open the Pose Studio for the details. Its stage has the same dial: degree marks, a fixed pointer, and the angle while you turn it.
 - **Shots.** The storyboard window opens beside the panel. Each panel shows the shot's photo, or a rendered preview until it has one. Selecting a shot puts its poses and positions back on the set ("Showing in set"). Changes you make while a shot is selected are saved to that shot automatically, and the panel says so. **Play** runs through the shots; **Add Shot** saves the scene as a new one. Looping, scenes, full-screen and export are under **More**.
 - **Take Photo.** The button under the panel brings up the viewfinder for the selected shot (or the nearest one), with the shutter, lens and frame controls. **Done** puts the camera away.
 - **Customize.** Building tools (base surface and size, adding and editing objects) stay out of the way until you press **Customize**; a "Customizing" pill shows while they're out, and **Done** closes them. Customizing never unlocks anything.

@@ -290,7 +290,13 @@ final class KeyframeAnimator {
         isPlaying = false
     }
 
+    /// The shot whose moment playback has most recently passed, so the storyboard can follow
+    /// along. Only changes when a new shot is reached.
+    private(set) var playingKeyframeID: Keyframe.ID?
+
     private func applyPlayhead() {
+        let reached = timeline.keyframes.last { $0.time <= playhead + 0.001 }?.id
+        if reached != playingKeyframeID { playingKeyframeID = reached }
         scene.apply(timeline.poses(at: playhead, walkers: walkers), characterPoses: timeline.characterPoses(at: playhead, walkers: walkers),
                     keyframedObjects: timeline.keyframedObjectIDs, holds: timeline.heldProps(at: playhead))
     }

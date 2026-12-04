@@ -18,6 +18,7 @@ struct ImmersiveView: View {
     private static let framingAttachmentID = "framing"
     private static let toolbarAttachmentID = "objectToolbar"
     private static let rimReadoutAttachmentID = "rimReadout"
+    private static let poseMatchAttachmentID = "poseMatch"
 
     var body: some View {
         RealityView { content, attachments in
@@ -47,6 +48,10 @@ struct ImmersiveView: View {
             if let readout = attachments.entity(for: Self.rimReadoutAttachmentID) {
                 workspace.rim.readoutAnchor.addChild(readout)
             }
+            // The demo's pose match, over the target outline.
+            if let readout = attachments.entity(for: Self.poseMatchAttachmentID) {
+                workspace.poseTargetLabelAnchor.addChild(readout)
+            }
 
             workspace.subscriptions = [
                 content.subscribe(to: ManipulationEvents.WillBegin.self) { event in
@@ -75,7 +80,11 @@ struct ImmersiveView: View {
         } update: { _, attachments in
             appModel.workspace.setViewfinderVisible(appModel.isViewfinderVisible)
             updateLabels(attachments)
-            appModel.workspace.setOnionSkin(appModel.onionSkinPoses, characterPoses: appModel.onionSkinCharacterPoses)
+            // The demo's target outline replaces the onion skin on the shot it's shown for.
+            let poseTarget = appModel.demoPoseTarget
+            appModel.workspace.setPoseTarget(poseTarget)
+            appModel.workspace.setOnionSkin(poseTarget == nil ? appModel.onionSkinPoses : nil,
+                                            characterPoses: poseTarget == nil ? appModel.onionSkinCharacterPoses : [:])
             if let framing = attachments.entity(for: Self.framingAttachmentID) {
                 let half = WorkspaceScene.viewfinderHalfSize(for: appModel.captureLens)
                 framing.position = [0, -half.y - 0.014, -WorkspaceScene.viewfinderDistance]
@@ -92,6 +101,9 @@ struct ImmersiveView: View {
             }
             Attachment(id: Self.rimReadoutAttachmentID) {
                 TurntableReadout()
+            }
+            Attachment(id: Self.poseMatchAttachmentID) {
+                PoseMatchReadout()
             }
             ForEach(appModel.objects) { object in
                 Attachment(id: object.id) {

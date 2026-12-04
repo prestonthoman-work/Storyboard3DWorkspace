@@ -11,6 +11,7 @@ struct HomePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UI.sectionSpacing) {
             PanelScroll {
+                DemoTaskCard()
                 ShotCard()
                 CharactersCard()
             }
@@ -367,7 +368,8 @@ private struct CharactersCard: View {
         let isSelected = character.id == appModel.selectedObjectID
         let isProtected = appModel.isProtected(character.id)
 
-        return HStack(spacing: 12) {
+        return VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 12) {
             Button {
                 withAnimation(.snappy) { appModel.selectObject(isSelected ? nil : character.id) }
             } label: {
@@ -412,6 +414,12 @@ private struct CharactersCard: View {
             .help("Pose \(character.name) in the Pose Studio")
 
             ObjectLockButton(id: character.id)
+        }
+            // Quick poses for the selected character.
+            if isSelected {
+                QuickPoseRow(characterID: character.id)
+                    .transition(.opacity)
+            }
         }
         .padding(8)
         .background(isSelected ? AnyShapeStyle(.white.opacity(0.08)) : AnyShapeStyle(.clear),

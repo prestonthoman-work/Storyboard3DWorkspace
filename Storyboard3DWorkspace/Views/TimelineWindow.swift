@@ -135,6 +135,12 @@ private struct MoreMenu: View {
                     withAnimation(.snappy) { appModel.addScene() }
                 }
                 .disabled(appModel.animator.timeline.keyframes.isEmpty)
+                if appModel.demoStage != nil {
+                    Button("Watch Again", systemImage: "arrow.counterclockwise") {
+                        appModel.playDemoIntro()
+                    }
+                    .disabled(!appModel.animator.timeline.canPlay)
+                }
                 Button("Present Full Screen", systemImage: "play.rectangle") {
                     openWindow(id: StoryboardViewer.windowID)
                 }
@@ -249,12 +255,18 @@ private struct StoryboardPanel: View {
     @Environment(AppModel.self) private var appModel
     let keyframe: Keyframe
     let label: ShotLabel
+    /// Photos that have landed on this shot while the storyboard was open, to pop for each.
+    @State private var landings = 0
 
     var body: some View {
         let timeline = appModel.animator.timeline
         let index = timeline.index(of: keyframe.id) ?? 0
         let isSelected = keyframe.id == appModel.animator.selectedKeyframeID
+        // While playing, the panel for the moment on screen lights up.
+        let isPlayingHere = appModel.animator.isPlaying && appModel.animator.playingKeyframeID == keyframe.id
+        let isHighlighted = isSelected || isPlayingHere
         let picture = appModel.storyboardImage(for: keyframe.id)
+        let isYourShot = appModel.isDemoYourShot(keyframe.id) && picture?.isPhoto != true
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -277,7 +289,10 @@ private struct StoryboardPanel: View {
             } label: {
                 ZStack {
                     Rectangle().fill(.white.opacity(0.05))
-                    if let picture {
+                    if isYourShot {
+                        YourShotPlaceholder()
+                            .transition(.opacity)
+                    } else if let picture {
                         Image(uiImage: picture.image)
                             .resizable()
                             .aspectRatio(16 / 9, contentMode: .fill)
@@ -300,7 +315,7 @@ private struct StoryboardPanel: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if let picture {
+                    if let picture, !isYourShot {
                         Image(systemName: picture.isPhoto ? "camera.fill" : "cube.transparent")
                             .font(.caption2)
                             .padding(6)
@@ -311,9 +326,28 @@ private struct StoryboardPanel: View {
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isSelected ? Color.accentColor : .white.opacity(0.22), lineWidth: isSelected ? 4 : 1)
+                        .strokeBorder(isHighlighted ? Color.accentColor : .white.opacity(0.22), lineWidth: isHighlighted ? 4 : 1)
                 }
-                .shadow(color: isSelected ? Color.accentColor.opacity(0.45) : .clear, radius: 12)
+                .shadow(color: isHighlighted ? Color.accentColor.opacity(0.45) : .clear, radius: 12)
+                // A photo landing on this shot: a quick pop and a flash of light.
+                .keyframeAnimator(initialValue: LandingPop(), trigger: landings) { content, pop in
+                    content
+                        .scaleEffect(pop.scale)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(.white.opacity(pop.flash))
+                                .allowsHitTesting(false)
+                        }
+                } keyframes: { _ in
+                    KeyframeTrack(\.scale) {
+                        SpringKeyframe(1.08, duration: 0.18)
+                        SpringKeyframe(1, duration: 0.45, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.flash) {
+                        LinearKeyframe(0.55, duration: 0.06)
+                        LinearKeyframe(0, duration: 0.5)
+                    }
+                }
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .animation(.smooth, value: picture?.image)
             }
@@ -326,7 +360,10 @@ private struct StoryboardPanel: View {
                 .foregroundStyle(keyframe.note.isEmpty ? .tertiary : .secondary)
                 .lineLimit(3, reservesSpace: true)
         }
-        .animation(.snappy, value: isSelected)
+        .animation(.snappy, value: isHighlighted)
+        .onChange(of: appModel.photoLanding) { _, landing in
+            if landing?.keyframeID == keyframe.id { landings += 1 }
+        }
         .draggable(keyframe.id.uuidString)
         .dropDestination(for: String.self) { items, _ in
             guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
@@ -366,6 +403,12 @@ private struct StoryboardPanel: View {
         .accessibilityHint("Shows this moment in the set")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
+}
+
+/// The values a storyboard panel animates through when a photo lands on it.
+private struct LandingPop {
+    var scale: CGFloat = 1
+    var flash: Double = 0
 }
 
 // MARK: Export

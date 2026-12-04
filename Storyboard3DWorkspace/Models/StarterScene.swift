@@ -145,7 +145,8 @@ enum StarterScene: String, CaseIterable, Identifiable {
                     Beat(x: 0.075, z: 0.06, yawDegrees: -60, pose: .armsCrossed),
                     Beat(x: 0.075, z: 0.06, yawDegrees: -80, pose: .waving),
                     Beat(x: 0.07, z: 0.06, yawDegrees: -90, pose: .reaching),
-                    Beat(x: 0.06, z: 0.06, yawDegrees: -90, pose: .crouching),
+                    // Left for the viewer to pose: see `yourShot`.
+                    Beat(x: 0.06, z: 0.06, yawDegrees: -90, pose: .standing),
                 ], looksAt: "Ava"),
                 CastMember(kind: .child, name: "Ava", color: "orange", beats: [
                     Beat(x: -0.11, z: 0.075, yawDegrees: 170, pose: .lookingBack),
@@ -179,6 +180,48 @@ enum StarterScene: String, CaseIterable, Identifiable {
         switch self {
         case .walkHome: "Front Yard, Evening"
         default: nil
+        }
+    }
+
+    /// The shot the demo leaves for the viewer: one character to pose to match a target
+    /// before photographing it. The other shots come with photos.
+    struct YourShot {
+        /// Index into `shots`.
+        let shot: Int
+        /// Name of the cast member to pose.
+        let character: String
+        /// Where it should end up, and how it should be posed.
+        let target: Beat
+    }
+
+    var yourShot: YourShot? {
+        switch self {
+        case .walkHome:
+            YourShot(shot: 3, character: "Leo", target: Beat(x: 0.06, z: 0.06, yawDegrees: -90, pose: .crouching))
+        default:
+            nil
+        }
+    }
+
+    /// A camera for a ready-made photo, in the base's own space (meters; x right, y up,
+    /// z toward the base's front), so it frames the set wherever the base is placed.
+    struct PhotoAngle {
+        let eye: SIMD3<Float>
+        let target: SIMD3<Float>
+        var lens: CaptureLens = .standard
+    }
+
+    /// Photos that come with the starter, by shot index. The shot in `yourShot` has none.
+    var photoAngles: [Int: PhotoAngle] {
+        switch self {
+        case .walkHome:
+            [
+                0: PhotoAngle(eye: [0.05, 0.22, 0.52], target: [0, 0.03, -0.02]),
+                1: PhotoAngle(eye: [-0.02, 0.07, 0.38], target: [-0.02, 0.03, 0.05]),
+                2: PhotoAngle(eye: [0.0, 0.045, 0.26], target: [0.02, 0.028, 0.065], lens: .normal),
+            ]
+        default:
+            [:]
         }
     }
 
