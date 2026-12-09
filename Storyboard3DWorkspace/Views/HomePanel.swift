@@ -69,8 +69,9 @@ private struct ShotCard: View {
             switch animator.position {
             case .onKeyframe:
                 if let keyframe = animator.selectedKeyframe {
-                    Text("Shot \(appModel.shotCode(keyframe.id))")
+                    Text(appModel.shotTitle(keyframe.id))
                         .font(.title2.weight(.bold).monospacedDigit())
+                        .lineLimit(1)
                     if let shotType = keyframe.shotType {
                         Text(shotType.name)
                             .font(.callout)
@@ -85,7 +86,7 @@ private struct ShotCard: View {
                 Label("Playing", systemImage: "play.fill")
                     .font(.title3.weight(.semibold))
             case .between(let previous, let next):
-                Text("Between \(appModel.shotCode(number: previous)) and \(appModel.shotCode(number: next))")
+                Text("Between \(appModel.shotName(number: previous)) and \(appModel.shotName(number: next))")
                     .font(.title3.weight(.semibold))
             case .empty:
                 Text("Shots")
@@ -186,7 +187,7 @@ struct ShotEditingStatus: View {
         case .onKeyframe:
             guard let id = animator.selectedKeyframeID else { return ("", "diamond", .secondary) }
             if let update = appModel.lastShotUpdate, update.id == id, now.timeIntervalSince(update.at) < 2.5 {
-                return ("Saved to shot \(appModel.shotCode(id)).", "checkmark.circle.fill", .green)
+                return ("Saved to \(appModel.shotName(id)).", "checkmark.circle.fill", .green)
             }
             if appModel.isSceneLocked {
                 return ("The set shows this shot's moment. The scene is locked, so nothing will change.",
@@ -198,7 +199,7 @@ struct ShotEditingStatus: View {
     }
 }
 
-/// A shot's notes, shot type, how it moves into the next shot, and its photos.
+/// A shot's framing, dialogue, action, notes, how it moves into the next shot, and its photos.
 private struct ShotDetails: View {
     @Environment(AppModel.self) private var appModel
     let keyframe: Keyframe
@@ -208,12 +209,36 @@ private struct ShotDetails: View {
         let keyframePhotos = appModel.photos.photos(for: keyframe.id)
 
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 ShotTypeMenu(shotType: keyframe.shotType) {
                     appModel.setShotType($0, forKeyframe: keyframe.id)
                 }
-                ShotNotesField(keyframe: keyframe)
+                Spacer(minLength: 8)
+                Button(role: .destructive) {
+                    withAnimation(.snappy) { appModel.deleteKeyframe(keyframe.id) }
+                } label: {
+                    Label("Delete Shot", systemImage: "trash")
+                }
+                .help("Delete this shot from the storyboard. Undo brings it back.")
             }
+
+            TextField("Dialogue: what's said, if anything", text: Binding(
+                get: { keyframe.dialogue },
+                set: { appModel.setDialogue($0, forKeyframe: keyframe.id) }
+            ), axis: .vertical)
+            .lineLimit(1...3)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Dialogue")
+
+            TextField("Action / Posing: what happens, how everyone is posed", text: Binding(
+                get: { keyframe.action },
+                set: { appModel.setAction($0, forKeyframe: keyframe.id) }
+            ), axis: .vertical)
+            .lineLimit(1...3)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Action and posing")
+
+            ShotNotesField(keyframe: keyframe)
 
             if appModel.animator.timeline.keyframes.last?.id != keyframe.id {
                 Picker("Into the next shot", selection: Binding(
@@ -223,7 +248,7 @@ private struct ShotDetails: View {
                     Label("Hold, then Cut", systemImage: "square.split.2x1").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .help("Glide moves everything smoothly to the next shot. Hold keeps this pose until the next shot.")
+                .help("Glide moves everything smoothly to the next shot. Hold, then Cut keeps this pose until the next shot, then jumps to it.")
             }
 
             if keyframePhotos.count > 1 {
@@ -281,7 +306,7 @@ struct ShotNotesField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                TextField(dictation.isActive ? "Listening…" : "Add shot notes", text: Binding(
+                TextField(dictation.isActive ? "Listening…" : "Notes: camera, timing, sound", text: Binding(
                     get: { keyframe.note },
                     set: { appModel.setNote($0, forKeyframe: keyframe.id) }
                 ), axis: .vertical)
@@ -325,7 +350,7 @@ struct ShotNotesField: View {
     }
 }
 
-/// Picks how a shot is framed. Shows the abbreviation once one is chosen.
+/// Picks how a shot is framed, in plain words.
 struct ShotTypeMenu: View {
     let shotType: ShotType?
     let choose: (ShotType?) -> Void
@@ -335,12 +360,17 @@ struct ShotTypeMenu: View {
             Picker("Shot Type", selection: Binding(get: { shotType }, set: choose)) {
                 Text("None").tag(ShotType?.none)
                 ForEach(ShotType.allCases) { type in
-                    Label("\(type.name)  (\(type.abbreviation))", systemImage: type.symbol).tag(ShotType?.some(type))
+                    Label {
+                        Text(type.name)
+                        Text(type.hint)
+                    } icon: {
+                        Image(systemName: type.symbol)
+                    }
+                    .tag(ShotType?.some(type))
                 }
             }
         } label: {
-            Label(shotType?.abbreviation ?? "Shot", systemImage: shotType?.symbol ?? "camera.metering.center.weighted")
-                .monospaced()
+            Label(shotType?.name ?? "Framing", systemImage: shotType?.symbol ?? "camera.metering.center.weighted")
         }
         .help("How this shot is framed, printed on the storyboard")
     }
@@ -553,12 +583,12 @@ private struct ShotChooser: View {
                 Button {
                     appModel.selectKeyframe(keyframe)
                 } label: {
-                    Label("Shot \(appModel.shotCode(keyframe.id))" + (keyframe.shotType.map { "  ·  \($0.abbreviation)" } ?? ""),
+                    Label(appModel.shotTitle(keyframe.id) + (keyframe.shotType.map { "  ·  \($0.name)" } ?? ""),
                           systemImage: appModel.photos.primaryPhoto(for: keyframe.id) == nil ? "rectangle" : "checkmark.rectangle")
                 }
             }
         } label: {
-            Label(appModel.captureTarget.map { "For Shot \(appModel.shotCode($0.keyframe.id))" } ?? "Choose a Shot",
+            Label(appModel.captureTarget.map { "For \(appModel.shotTitle($0.keyframe.id))" } ?? "Choose a Shot",
                   systemImage: "rectangle.on.rectangle")
         }
         .disabled(appModel.captureCountdown != nil || appModel.isCapturing)

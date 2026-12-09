@@ -48,6 +48,9 @@ struct ProjectState: Codable, Equatable {
         var poses: [ObjectID: CodableTransform]
         /// Optional so projects saved before notes existed still load.
         var note: String?
+        // Optional so projects saved before the storyboard's dialogue and action boxes still load.
+        var dialogue: String?
+        var action: String?
         var shotType: ShotType?
         // Optional so projects saved before characters existed still load.
         var characterPoses: [ObjectID: CharacterPose]?
@@ -108,6 +111,7 @@ struct CodableTransform: Codable, Equatable {
 extension Keyframe {
     init(_ state: ProjectState.KeyframeState) {
         self.init(id: state.id, time: state.time, poses: state.poses.mapValues(\.transform), note: state.note ?? "",
+                  dialogue: state.dialogue ?? "", action: state.action ?? "",
                   shotType: state.shotType, characterPoses: state.characterPoses ?? [:], holds: state.holds ?? false,
                   heldProps: state.heldProps ?? [:], startsScene: state.startsScene ?? false,
                   sceneTitle: state.sceneTitle ?? "")
@@ -117,7 +121,9 @@ extension Keyframe {
 extension ProjectState.KeyframeState {
     init(_ keyframe: Keyframe) {
         self.init(id: keyframe.id, time: keyframe.time, poses: keyframe.poses.mapValues { CodableTransform($0) },
-                  note: keyframe.note.isEmpty ? nil : keyframe.note, shotType: keyframe.shotType,
+                  note: keyframe.note.isEmpty ? nil : keyframe.note,
+                  dialogue: keyframe.dialogue.isEmpty ? nil : keyframe.dialogue,
+                  action: keyframe.action.isEmpty ? nil : keyframe.action, shotType: keyframe.shotType,
                   characterPoses: keyframe.characterPoses.isEmpty ? nil : keyframe.characterPoses,
                   holds: keyframe.holds ? true : nil,
                   heldProps: keyframe.heldProps.isEmpty ? nil : keyframe.heldProps,

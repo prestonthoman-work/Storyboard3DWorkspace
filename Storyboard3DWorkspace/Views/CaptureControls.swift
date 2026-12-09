@@ -187,11 +187,11 @@ struct CaptureStatusLine: View {
     private var status: some View {
         switch appModel.captureStatus {
         case .attached(let number):
-            StatusMessage("Added to shot \(appModel.shotCode(number: number))", kind: .success)
+            StatusMessage("Added to \(appModel.shotName(number: number))", kind: .success)
         case .retaken(let number):
-            StatusMessage("Retook shot \(appModel.shotCode(number: number))'s photo from the same angle", kind: .success)
+            StatusMessage("Retook the photo for \(appModel.shotName(number: number)) from the same angle", kind: .success)
         case .libraryOnly:
-            StatusMessage("Saved to the library", symbol: "photo.on.rectangle")
+            StatusMessage("Not added to a shot. Choose a shot in the storyboard, then take the photo again.", kind: .warning)
         case .saved:
             StatusMessage("Saved to Photos", kind: .success)
         case .failed(let message):

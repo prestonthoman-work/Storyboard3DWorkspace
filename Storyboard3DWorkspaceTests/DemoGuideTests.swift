@@ -2,8 +2,9 @@
 //  DemoGuideTests.swift
 //  Storyboard3DWorkspaceTests
 //
-//  The demo's guided moments: the opening playback, the viewer's shot with its target pose,
-//  the ready-made photos, and finishing. Also quick poses, which every project has.
+//  The demo's guided moments: the opening playback, the ready-made photos, the activity
+//  (add a shot, make Ava wave in it, take its photo), and finishing. Also quick poses,
+//  which every project has.
 //
 
 import CoreGraphics
@@ -29,19 +30,17 @@ extension SharedStateTests {
             return app
         }
 
-        private func leo(in app: AppModel) throws -> (id: ObjectID, entity: Entity) {
-            let id = try #require(app.objects.first { $0.name == "Leo" }).id
-            return (id, try #require(app.workspace.object(withID: id)))
+        /// The demo after its scene has played: the activity is waiting on step 1.
+        private func makeActivityDemo() async throws -> AppModel {
+            let app = try await makeDemo()
+            app.setDemoStage(.activity)
+            #expect(app.demoStep == .addShot)
+            return app
         }
 
-        /// The demo, on the viewer's shot, ready to be posed.
-        private func makePosingDemo() async throws -> AppModel {
-            let app = try await makeDemo()
-            app.setDemoStage(.pose)
-            let yours = try #require(app.demoYourShot)
-            app.selectKeyframe(yours.keyframe)
-            #expect(app.isPosingDemoShot)
-            return app
+        private func ava(in app: AppModel) throws -> (id: ObjectID, entity: Entity) {
+            let id = try #require(app.objects.first { $0.name == "Ava" }).id
+            return (id, try #require(app.workspace.object(withID: id)))
         }
 
         private func solidImage() -> CGImage {
@@ -52,124 +51,158 @@ extension SharedStateTests {
             return context.makeImage()!
         }
 
-        // MARK: Match
-
-        @Test func poseMatchScoresExactCloseAndFarPoses() {
-            let crouch = PosePreset.crouching.pose
-            #expect(AppModel.poseMatch(crouch, yawDegrees: -90, to: crouch, yawDegrees: -90) == 1)
-            #expect(AppModel.poseMatch(.neutral, yawDegrees: -90, to: crouch, yawDegrees: -90) < 0.3)
-            #expect(AppModel.poseMatch(PosePreset.waving.pose, yawDegrees: -90, to: crouch, yawDegrees: -90) < 0.3)
-
-            // A few degrees off on a couple of joints still counts as a match.
-            var close = crouch
-            close[.leftKnee].bend += 8
-            close[.spine].bend -= 6
-            #expect(AppModel.poseMatch(close, yawDegrees: -85, to: crouch, yawDegrees: -90) >= AppModel.poseMatchThreshold)
-
-            // Facing the wrong way costs, and the angle wraps around.
-            #expect(AppModel.poseMatch(crouch, yawDegrees: 90, to: crouch, yawDegrees: -90) < AppModel.poseMatchThreshold)
-            #expect(AppModel.poseMatch(crouch, yawDegrees: 270, to: crouch, yawDegrees: -90) == 1)
+        private func givePhoto(to id: Keyframe.ID, in app: AppModel) throws {
+            let photo = try #require(app.photos.add(solidImage(), lens: .standard, keyframe: id))
+            app.photos.setPrimary(photo)
         }
 
         // MARK: Prepared
 
-        @Test func demoLeavesTheLastShotForTheViewer() async throws {
+        @Test func demoComesWithFourFinishedShots() async throws {
             let app = try await makeDemo()
             #expect(app.demoStage == .intro)
-            let keyframes = app.animator.timeline.keyframes
-            let yours = try #require(app.demoYourShot)
-            #expect(yours.keyframe.id == keyframes.last?.id)
-            #expect(app.isDemoYourShot(yours.keyframe.id))
-            #expect(!app.isDemoYourShot(keyframes[0].id))
-
-            // Leo stands in the viewer's shot, so there's something to do.
-            let leo = try leo(in: app)
-            #expect(yours.characterID == leo.id)
-            // (His head may be turned toward Ava; his body is upright.)
-            let standing = try #require(yours.keyframe.characterPoses[leo.id])
-            #expect([Joint.spine, .leftHip, .rightHip, .leftKnee, .rightKnee].allSatisfy { standing[$0].isZero })
-            #expect(AppModel.poseMatch(.neutral, yawDegrees: -90, to: yours.spec.target.pose.pose,
-                                       yawDegrees: yours.spec.target.yawDegrees) < AppModel.poseMatchThreshold)
+            #expect(app.demoStep == nil)       // the scene plays first
+            #expect(app.demoShotIDs == app.animator.timeline.keyframes.map(\.id))
+            // Shot 4 is finished like the others: Leo crouches to catch Ava, and it has a camera.
+            let leo = try #require(app.objects.first { $0.name == "Leo" }).id
+            let last = try #require(app.animator.timeline.keyframes.last)
+            // (His head stays turned toward Ava, so compare the body.)
+            let pose = try #require(last.characterPoses[leo])
+            let crouch = PosePreset.crouching.pose
+            for joint in [Joint.spine, .leftHip, .rightHip, .leftKnee, .rightKnee] {
+                #expect(pose[joint].bend == crouch[joint].bend && pose[joint].twist == crouch[joint].twist
+                        && pose[joint].side == crouch[joint].side)
+            }
+            #expect(StarterScene.walkHome.photoAngles.keys.sorted() == [0, 1, 2, 3])
         }
 
         @Test func otherProjectsHaveNoDemoGuide() async throws {
             let app = try await makeDemo()
             #expect(await app.createProject(from: .backyard))
             #expect(app.demoStage == nil)
-            #expect(app.demoYourShot == nil)
-            #expect(app.demoPoseMatch == nil)
+            #expect(app.demoStep == nil)
+            #expect(app.demoActivity == nil)
         }
 
         @Test func stageIsRememberedUntilStartedOver() async throws {
             let app = try await makeDemo()
-            app.setDemoStage(.photo)
+            app.setDemoStage(.activity)
 
             let again = AppModel()
             #expect(await again.openDemo())
-            #expect(again.demoStage == .photo)
+            #expect(again.demoStage == .activity)
 
             #expect(await again.openDemo(fresh: true))
             #expect(again.demoStage == .intro)
         }
 
-        // MARK: Posing
-
-        @Test func matchingTheTargetSnapsAndSavesTheShot() async throws {
-            let app = try await makePosingDemo()
-            let leo = try leo(in: app)
-            let yours = try #require(app.demoYourShot)
-            #expect((app.demoPoseMatch ?? 1) < AppModel.poseMatchThreshold)
-
-            // Nudge him off his mark: the snap puts him exactly on it.
-            leo.entity.position.x += 0.004
-            app.selectObject(leo.id)
-            app.applyPreset(.crouching)
-            #expect(app.demoStage == .photo)
-            #expect(abs(leo.entity.position.x - yours.spec.target.x) < 0.0001)
-            #expect(app.poseEditor.pose(of: leo.entity)?.matches(PosePreset.crouching.pose) == true)
-
-            // Saved into the viewer's shot.
-            app.finishSceneEdit()
-            let saved = try #require(app.animator.timeline.keyframe(yours.keyframe.id))
-            #expect(saved.characterPoses[leo.id]?.matches(PosePreset.crouching.pose) == true)
-            // No longer waiting to be posed, so the outline and readout are gone.
-            #expect(app.demoPoseMatch == nil)
+        @Test func stagesSavedByTheOldActivityPickUpAtTheNewOne() {
+            #expect(AppModel.DemoStage(stored: "pose") == .activity)
+            #expect(AppModel.DemoStage(stored: "photo") == .activity)
+            #expect(AppModel.DemoStage(stored: "finished") == .finished)
+            #expect(AppModel.DemoStage(stored: "nonsense") == .intro)
         }
 
-        @Test func aWrongPoseDoesNotSnap() async throws {
-            let app = try await makePosingDemo()
-            let leo = try leo(in: app)
-            app.selectObject(leo.id)
+        // MARK: The activity
+
+        @Test func theThreeStepsInOrder() async throws {
+            let app = try await makeActivityDemo()
+            let ownShots = app.animator.timeline.keyframes.map(\.id)
+
+            // 1. Add a shot: it goes after the last panel, and its boxes are filled in.
+            app.demoAddShot()
+            let shot = try #require(app.demoNewShot)
+            #expect(app.animator.timeline.keyframes.last?.id == shot.id)
+            #expect(app.animator.timeline.keyframes.count == ownShots.count + 1)
+            #expect(app.animator.selectedKeyframeID == shot.id)
+            #expect(shot.dialogue == "AVA: Bye, everyone!")
+            #expect(!shot.action.isEmpty && !shot.note.isEmpty)
+            #expect(shot.shotType == .medium)
+            #expect(app.isDemoYourShot(shot.id))
+            #expect(app.demoStep == .pose)
+
+            // 2. One tap: Ava waves, saved into the new shot (and only that shot).
+            app.demoPoseCharacter()
+            let ava = try ava(in: app)
+            #expect(app.poseEditor.pose(of: ava.entity)?.matches(PosePreset.waving.pose) == true)
+            let saved = try #require(app.animator.timeline.keyframe(shot.id))
+            #expect(saved.characterPoses[ava.id]?.matches(PosePreset.waving.pose) == true)
+            let shot4 = try #require(app.animator.timeline.keyframe(ownShots[3]))
+            #expect(shot4.characterPoses[ava.id]?.matches(PosePreset.waving.pose) == false)
+            #expect(app.demoStep == .photo)
+
+            // 3. The camera opens on the new shot.
+            app.demoTakePhoto()
+            #expect(app.isTakingPhoto)
+            #expect(app.captureTarget?.keyframe.id == shot.id)
+            app.finishTakingPhoto()
+        }
+
+        @Test func theStoryboardsOwnAddShotCountsToo() async throws {
+            let app = try await makeActivityDemo()
+            app.addKeyframe()
+            let shot = try #require(app.demoNewShot)
+            #expect(shot.dialogue == "AVA: Bye, everyone!")
+            #expect(app.demoStep == .pose)
+        }
+
+        @Test func aDifferentPoseDoesNotCount() async throws {
+            let app = try await makeActivityDemo()
+            app.demoAddShot()
+            let ava = try ava(in: app)
+            app.selectObject(ava.id)
+            app.applyPreset(.pointing)
+            #expect(app.demoStep == .pose)
             app.applyPreset(.waving)
-            #expect(app.demoStage == .pose)
-            #expect((app.demoPoseMatch ?? 1) < AppModel.poseMatchThreshold)
+            #expect(app.demoStep == .photo)
         }
 
-        @Test func aLockedCharacterNeverSnaps() async throws {
-            let app = try await makePosingDemo()
-            let leo = try leo(in: app)
-            app.setObjectLocked(leo.id, true)
-            app.poseEditor.setPose(PosePreset.crouching.pose, on: leo.entity)
-            app.checkDemoPoseMatch()
-            #expect(app.demoStage == .pose)
+        @Test func deletingTheNewShotGoesBackToStepOne() async throws {
+            let app = try await makeActivityDemo()
+            app.demoAddShot()
+            app.demoPoseCharacter()
+            #expect(app.demoStep == .photo)
+            app.deleteKeyframe(try #require(app.demoNewShot).id)
+            #expect(app.demoNewShot == nil)
+            #expect(app.demoStep == .addShot)
+            #expect(app.demoStage == .activity)
         }
 
-        @Test func targetOnlyShowsOnTheViewersShotInTheWorkspace() async throws {
-            let app = try await makePosingDemo()
-            #expect(app.demoPoseTarget == nil)
-            app.immersiveSpaceState = .open
-            let target = try #require(app.demoPoseTarget)
-            #expect(target.pose.matches(PosePreset.crouching.pose))
+        @Test func progressIsRememberedWhenTheDemoReopens() async throws {
+            let app = try await makeActivityDemo()
+            app.demoAddShot()
+            app.demoPoseCharacter()
+            let shot = try #require(app.demoNewShot).id
+            #expect(app.saveNow())
 
-            app.selectKeyframe(app.animator.timeline.keyframes[0])
-            #expect(app.demoPoseTarget == nil)
-            #expect(app.demoPoseMatch == nil)
-            app.immersiveSpaceState = .closed
+            let again = AppModel()
+            #expect(await again.openDemo())
+            #expect(again.demoNewShot?.id == shot)
+            #expect(again.demoStep == .photo)
+        }
+
+        @Test func deletingADemoShotDoesNotLookLikeANewOne() async throws {
+            let app = try await makeActivityDemo()
+            app.deleteKeyframe(app.animator.timeline.keyframes[0].id)
+            #expect(app.demoNewShot == nil)
+            #expect(app.demoStep == .addShot)
+        }
+
+        @Test func readyMadePhotosSkipDeletedShotsAndTheViewersShot() async throws {
+            let app = try await makeActivityDemo()
+            app.deleteKeyframe(app.animator.timeline.keyframes[1].id)
+            app.demoAddShot()
+            await app.prepareDemoPhotos()
+            let shot = try #require(app.demoNewShot)
+            #expect(app.photos.primaryPhoto(for: shot.id) == nil)
+            for keyframe in app.animator.timeline.keyframes where keyframe.id != shot.id {
+                #expect(app.photos.primaryPhoto(for: keyframe.id) != nil)
+            }
         }
 
         // MARK: Intro and photos
 
-        @Test func introPlaysThenShowsTheViewersShotWithPhotos() async throws {
+        @Test func introPlaysThenStartsTheActivityWithPhotos() async throws {
             let app = try await makeDemo()
             app.playDemoIntro()
             #expect(app.animator.isPlaying)
@@ -177,16 +210,18 @@ extension SharedStateTests {
             // The task finishes by rendering the photos; wait for any still going.
             while app.isPreparingDemoPhotos { try await Task.sleep(for: .milliseconds(50)) }
 
-            #expect(app.demoStage == .pose)
+            #expect(app.demoStage == .activity)
+            #expect(app.demoStep == .addShot)
             let keyframes = app.animator.timeline.keyframes
-            let yours = try #require(app.demoYourShot)
-            #expect(app.animator.selectedKeyframeID == yours.keyframe.id)
-            for keyframe in keyframes where keyframe.id != yours.keyframe.id {
+            // Resting on the last shot, which the new shot will follow on from.
+            #expect(app.animator.selectedKeyframeID == keyframes.last?.id)
+            for keyframe in keyframes {
                 let photo = app.photos.primaryPhoto(for: keyframe.id)
                 #expect(photo != nil)
                 #expect(photo?.camera != nil)
             }
-            #expect(app.photos.primaryPhoto(for: yours.keyframe.id) == nil)
+            // Every prepared photo in doesn't finish the demo: the viewer's shot is still to come.
+            #expect(app.demoStage == .activity)
             // Undo doesn't take the prepared photos away.
             #expect(!app.canUndo)
         }
@@ -195,7 +230,7 @@ extension SharedStateTests {
             let app = try await makeDemo()
             app.immersiveSpaceState = .open
             app.confirmBase()
-            app.setDemoStage(.pose)
+            app.setDemoStage(.activity)
             app.demoSetIsReady()
             #expect(!app.animator.isPlaying)
 
@@ -222,21 +257,20 @@ extension SharedStateTests {
 
         // MARK: Finish
 
-        @Test func finishingOnceRequestsTheFilmOnce() async throws {
-            let app = try await makeDemo()
-            app.setDemoStage(.photo)
-            let keyframes = app.animator.timeline.keyframes
-            for keyframe in keyframes.dropLast() {
-                let photo = try #require(app.photos.add(solidImage(), lens: .standard, keyframe: keyframe.id))
-                app.photos.setPrimary(photo)
-            }
+        @Test func theViewersPhotoFinishesTheDemoOnce() async throws {
+            let app = try await makeActivityDemo()
+            let ownShots = app.animator.timeline.keyframes.map(\.id)
+            for id in ownShots { try givePhoto(to: id, in: app) }
             app.demoPhotoTaken()
-            #expect(app.demoStage == .photo)
+            #expect(app.demoStage == .activity)    // no shot of their own yet
 
-            let last = try #require(app.photos.add(solidImage(), lens: .standard, keyframe: keyframes.last!.id))
-            app.photos.setPrimary(last)
+            app.demoAddShot()
+            app.demoPoseCharacter()
+            let shot = try #require(app.demoNewShot)
+            try givePhoto(to: shot.id, in: app)
             app.demoPhotoTaken()
             #expect(app.demoStage == .finished)
+            #expect(app.demoStep == nil)
             try await Task.sleep(for: .seconds(1.8))
             #expect(app.finishedFilmRequest == 1)
 
@@ -244,7 +278,16 @@ extension SharedStateTests {
             app.demoPhotoTaken()
             try await Task.sleep(for: .seconds(1.8))
             #expect(app.finishedFilmRequest == 1)
-            #expect(!app.isDemoYourShot(keyframes.last!.id))
+            #expect(!app.isDemoYourShot(shot.id))
+        }
+
+        @Test func waitsForTheReadyMadePhotosBeforeFinishing() async throws {
+            let app = try await makeActivityDemo()
+            app.demoAddShot()
+            try givePhoto(to: try #require(app.demoNewShot).id, in: app)
+            app.demoPhotoTaken()
+            // The demo's own shots are still without photos, so the film would be incomplete.
+            #expect(app.demoStage == .activity)
         }
 
         // MARK: Quick poses

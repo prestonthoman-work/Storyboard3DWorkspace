@@ -2,17 +2,17 @@
 //  AppModel+Demo.swift
 //  Storyboard3DWorkspace
 //
-//  The prepared demo's guided moments: the shots play once when the set is placed, one shot
-//  is left for the viewer with a target pose to match, and once every shot has a photo the
-//  finished storyboard is presented. None of it changes how the full tools work.
+//  The prepared demo's guided moments: the shots play once when the set is placed, then a
+//  short activity (add a shot of your own, make a character wave in it with one tap, and take
+//  its photo), and once that photo is in, the finished storyboard is presented. None of it
+//  changes how the full tools work.
 //
 
 import Foundation
-import RealityKit
-import simd
 
 extension AppModel {
     static func demoStageKey(_ projectID: UUID) -> String { "demoStage-\(projectID.uuidString)" }
+    static func demoShotsKey(_ projectID: UUID) -> String { "demoShots-\(projectID.uuidString)" }
 
     /// The open project is the prepared demo.
     var isDemoProject: Bool {
@@ -26,9 +26,20 @@ extension AppModel {
         demoIntroTask = nil
         guard isDemoProject, let id = currentProject?.id else {
             demoStage = nil
+            demoShotIDs = []
             return
         }
-        demoStage = UserDefaults.standard.string(forKey: Self.demoStageKey(id)).flatMap(DemoStage.init(rawValue:)) ?? .intro
+        demoStage = UserDefaults.standard.string(forKey: Self.demoStageKey(id)).map(DemoStage.init(stored:)) ?? .intro
+        let key = Self.demoShotsKey(id)
+        if let saved = UserDefaults.standard.stringArray(forKey: key) {
+            demoShotIDs = saved.compactMap(UUID.init(uuidString:))
+        } else {
+            // A demo made before its shots were remembered: its shots are the ones it has now,
+            // as long as there are still exactly as many as it came with.
+            let keyframes = animator.timeline.keyframes
+            demoShotIDs = keyframes.count == StarterScene.walkHome.shots.count ? keyframes.map(\.id) : []
+            UserDefaults.standard.set(demoShotIDs.map(\.uuidString), forKey: key)
+        }
     }
 
     func setDemoStage(_ stage: DemoStage) {
@@ -37,101 +48,105 @@ extension AppModel {
         UserDefaults.standard.set(stage.rawValue, forKey: Self.demoStageKey(id))
     }
 
-    // MARK: The viewer's shot
+    /// The demo's own shot that came at `index` in the starter, wherever it is now.
+    /// Nil once it's been deleted.
+    func demoShot(at index: Int) -> Keyframe? {
+        guard demoShotIDs.indices.contains(index) else { return nil }
+        return animator.timeline.keyframe(demoShotIDs[index])
+    }
 
-    /// The shot left for the viewer, and the character to pose in it.
-    var demoYourShot: (spec: StarterScene.YourShot, keyframe: Keyframe, characterID: ObjectID)? {
-        guard demoStage != nil, let spec = StarterScene.walkHome.yourShot else { return nil }
-        let keyframes = animator.timeline.keyframes
-        guard keyframes.indices.contains(spec.shot),
-              let character = characters.first(where: { $0.name == spec.character }) else { return nil }
-        return (spec, keyframes[spec.shot], character.id)
+    // MARK: The activity
+
+    /// The activity's three steps, in order.
+    enum DemoStep: Int, CaseIterable {
+        /// Add a shot of your own.
+        case addShot
+        /// Pose the character in it, with one tap.
+        case pose
+        /// Take its photo.
+        case photo
+    }
+
+    var demoActivity: StarterScene.DemoActivity? { demoStage == nil ? nil : StarterScene.walkHome.demoActivity }
+
+    /// The character the activity poses.
+    var demoCharacterID: ObjectID? {
+        guard let activity = demoActivity else { return nil }
+        return characters.first { $0.name == activity.character }?.id
+    }
+
+    /// The shot the viewer added: the first one that isn't one of the demo's own. However it
+    /// was added (the activity's button or the storyboard's Add Shot), it counts.
+    var demoNewShot: Keyframe? {
+        guard demoStage != nil, !demoShotIDs.isEmpty else { return nil }
+        let own = Set(demoShotIDs)
+        return animator.timeline.keyframes.first { !own.contains($0.id) }
+    }
+
+    /// Where the viewer is in the activity. Nil while the scene plays first, once it's
+    /// finished, and in every other project. Worked out from the storyboard itself, so
+    /// deleting the new shot simply goes back to the first step.
+    var demoStep: DemoStep? {
+        guard demoStage == .activity, !demoShotIDs.isEmpty, demoActivity != nil else { return nil }
+        guard let shot = demoNewShot else { return .addShot }
+        return isDemoCharacterPosed(in: shot) ? .photo : .pose
+    }
+
+    /// The character has the activity's pose in this shot: live in the set while the shot
+    /// is showing (so the step checks off the moment it's posed), else as saved.
+    func isDemoCharacterPosed(in shot: Keyframe) -> Bool {
+        guard let activity = demoActivity, let id = demoCharacterID else { return false }
+        if animator.selectedKeyframeID == shot.id, !animator.isPlaying, let object = workspace.object(withID: id) {
+            _ = poseEditor.revision
+            if let pose = poseEditor.pose(of: object) { return pose.matches(activity.pose.pose) }
+        }
+        return shot.characterPoses[id]?.matches(activity.pose.pose) ?? false
     }
 
     /// The storyboard marks this shot as the viewer's until the demo is finished.
     func isDemoYourShot(_ id: Keyframe.ID) -> Bool {
-        demoStage != nil && demoStage != .finished && demoYourShot?.keyframe.id == id
+        demoStage == .activity && demoNewShot?.id == id
     }
 
-    /// The viewer's shot is showing in the set and waiting to be posed.
-    var isPosingDemoShot: Bool {
-        guard demoStage == .pose, !animator.isPlaying, let yours = demoYourShot else { return false }
-        return animator.selectedKeyframeID == yours.keyframe.id
-    }
-
-    /// The outline to show in the set: where the character should stand, and its pose.
-    var demoPoseTarget: (objectID: ObjectID, transform: Transform, pose: CharacterPose)? {
-        guard immersiveSpaceState == .open, isPosingDemoShot, let yours = demoYourShot,
-              let object = workspace.object(withID: yours.characterID) else { return nil }
-        var transform = object.transform
-        transform.translation = [yours.spec.target.x, object.position.y, yours.spec.target.z]
-        transform.rotation = simd_quatf(angle: yours.spec.target.yawDegrees * .pi / 180, axis: [0, 1, 0])
-        return (yours.characterID, transform, yours.spec.target.pose.pose)
-    }
-
-    /// How closely the character matches the target, from 0 to 1, while it's being posed.
-    var demoPoseMatch: Double? {
-        guard isPosingDemoShot, let yours = demoYourShot,
-              let object = workspace.object(withID: yours.characterID) else { return nil }
-        // Refresh with every pose change, undo, and redo.
-        _ = poseEditor.revision
-        _ = undoStack.count
-        _ = redoStack.count
-        guard let pose = poseEditor.pose(of: object) else { return nil }
-        return Self.poseMatch(pose, yawDegrees: Self.yawDegrees(of: object.orientation),
-                              to: yours.spec.target.pose.pose, yawDegrees: yours.spec.target.yawDegrees)
-    }
-
-    /// Close enough to snap onto the target.
-    static let poseMatchThreshold = 0.85
-
-    /// 1 for an exact match, falling to 0 as the body's joints (and the way it faces) differ.
-    /// The torso, hips, knees, and shoulders count double; the head is left out, since it may
-    /// be turned to look at someone; and hand shapes don't count.
-    static func poseMatch(_ pose: CharacterPose, yawDegrees: Float,
-                          to target: CharacterPose, yawDegrees targetYaw: Float) -> Double {
-        let ignored: Set<Joint> = [.head, .neck]
-        let major: Set<Joint> = [.spine, .chest, .leftHip, .rightHip, .leftKnee, .rightKnee, .leftShoulder, .rightShoulder]
-        var weighted: Float = 0
-        var weights: Float = 0
-        for joint in Joint.allCases where !ignored.contains(joint) {
-            let a = pose[joint], b = target[joint]
-            // Joints that are straight in both poses say nothing about the match.
-            guard !(a.isZero && b.isZero) else { continue }
-            let difference = SIMD3(a.bend - b.bend, a.twist - b.twist, a.side - b.side)
-            let weight: Float = major.contains(joint) ? 2 : 1
-            weighted += min(simd_length(difference), 90) * weight
-            weights += weight
+    /// Step 1: a new shot after the last one, holding the final moment, so it reads as what
+    /// happens next.
+    func demoAddShot() {
+        guard demoStep == .addShot else { return }
+        finishTakingPhoto()
+        if let last = animator.timeline.keyframes.last, animator.selectedKeyframeID != last.id {
+            selectKeyframe(last)
         }
-        let jointError = weights > 0 ? weighted / weights : 0
-        var facing = abs(yawDegrees - targetYaw).truncatingRemainder(dividingBy: 360)
-        if facing > 180 { facing = 360 - facing }
-        let error = 0.8 * jointError + 0.2 * min(facing, 90)
-        return Double(max(0, 1 - error / 60))
+        addKeyframe()
     }
 
-    /// Which way an upright object faces, in degrees.
-    static func yawDegrees(of rotation: simd_quatf) -> Float {
-        2 * atan2(rotation.imag.y, rotation.real) * 180 / .pi
+    /// Fills in the viewer's new shot's storyboard boxes, once, right after it's added.
+    func fillDemoShotIfNew(_ id: Keyframe.ID?) {
+        guard let id, let activity = demoActivity, demoStage == .activity, demoNewShot?.id == id,
+              let shot = animator.timeline.keyframe(id),
+              shot.dialogue.isEmpty, shot.action.isEmpty, shot.note.isEmpty else { return }
+        animator.setShotType(.medium, for: id)
+        animator.setDialogue(activity.dialogue, for: id)
+        animator.setAction(activity.action, for: id)
+        animator.setNote(activity.note, for: id)
     }
 
-    /// Called after a pose edit: if the character is close enough, it eases onto the exact
-    /// target, and the shot moves on to its photo. Never while the character is locked.
-    func checkDemoPoseMatch() {
-        guard let match = demoPoseMatch, match >= Self.poseMatchThreshold, let yours = demoYourShot,
-              !isProtected(yours.characterID), let object = workspace.object(withID: yours.characterID) else { return }
-        let target = yours.spec.target
-        object.position = [target.x, object.position.y, target.z]
-        object.orientation = simd_quatf(angle: target.yawDegrees * .pi / 180, axis: [0, 1, 0])
-        poseEditor.setPose(target.pose.pose, on: object)
-        ObjectGravitySystem.keepAboveSurface(object)
-        for child in SceneFeedback.content(of: object) {
-            SceneFeedback.spring(child, from: SIMD3(repeating: 0.85), stiffness: 300, damping: 14)
-        }
-        SoundEffects.play(.land, on: object, gain: -6)
-        workspace.dismissPoseTarget()
-        exports.invalidate()
-        setDemoStage(.photo)
+    /// Step 2: the character takes the pose in the new shot, saved into it right away.
+    func demoPoseCharacter() {
+        guard let shot = demoNewShot, let activity = demoActivity, let id = demoCharacterID, !isProtected(id) else { return }
+        finishTakingPhoto()
+        if animator.selectedKeyframeID != shot.id { selectKeyframe(shot) }
+        selectObject(id)
+        applyPreset(activity.pose)
+        finishSceneEdit()
+    }
+
+    /// Step 3: opens the camera on the new shot.
+    func demoTakePhoto() {
+        guard let shot = demoNewShot else { return }
+        if animator.selectedKeyframeID != shot.id { selectKeyframe(shot) }
+        selectObject(nil)
+        isCustomizing = false
+        beginTakingPhoto()
     }
 
     // MARK: Intro
@@ -147,8 +162,8 @@ extension AppModel {
         }
     }
 
-    /// Plays every shot once from the start, then fills in the ready-made photos and shows
-    /// the viewer's shot. Watch Again runs it any time in the demo.
+    /// Plays every shot once from the start, then fills in the ready-made photos and starts
+    /// the activity. Watch Again runs it any time in the demo.
     func playDemoIntro() {
         guard demoStage != nil, animator.timeline.canPlay, let first = animator.timeline.keyframes.first else { return }
         demoIntroTask?.cancel()
@@ -156,16 +171,25 @@ extension AppModel {
         selectKeyframe(first)
         animator.play()
         demoIntroTask = Task { [weak self] in
-            while self?.animator.isPlaying == true {
+            // Plays through once. With Loop Playback on, playback never ends by itself, so it's
+            // paused when it wraps back to the start (the loop setting itself is left alone).
+            var lastPlayhead = self?.animator.playhead ?? 0
+            while let animator = self?.animator, animator.isPlaying {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled { return }
+                if animator.playhead < lastPlayhead {
+                    animator.pause()
+                    break
+                }
+                lastPlayhead = animator.playhead
             }
             try? await Task.sleep(for: .milliseconds(500))
             guard let self, !Task.isCancelled else { return }
-            if let yours = self.demoYourShot, self.demoStage != .finished {
-                self.selectKeyframe(yours.keyframe)
+            // Rest on the last shot: the activity's new shot follows on from it.
+            if self.demoStage != .finished, let last = self.animator.timeline.keyframes.last {
+                self.selectKeyframe(last)
             }
-            if self.demoStage == .intro { self.setDemoStage(.pose) }
+            if self.demoStage == .intro { self.setDemoStage(.activity) }
             self.demoIntroTask = nil
             await self.prepareDemoPhotos()
         }
@@ -173,18 +197,26 @@ extension AppModel {
 
     /// Renders the photos the demo comes with, for any of those shots still without one,
     /// from fixed angles around the base. Each lands on its shot as it's ready.
+    /// Once they're all in, the demo finishes if every shot now has a photo (the viewer may
+    /// have photographed their shot while these were still rendering).
     func prepareDemoPhotos() async {
         guard demoStage != nil, !isPreparingDemoPhotos, let background else { return }
-        let ids = animator.timeline.keyframes.map(\.id)
+        let projectID = currentProject?.id
+        // By the demo's own shots, so a deleted or moved shot never gets another's photo.
         let wanted = StarterScene.walkHome.photoAngles
-            .filter { ids.indices.contains($0.key) && photos.primaryPhoto(for: ids[$0.key]) == nil }
-            .sorted { $0.key < $1.key }
-        guard !wanted.isEmpty else { return }
+            .compactMap { index, angle in demoShot(at: index).map { (index, $0.id, angle) } }
+            .filter { photos.primaryPhoto(for: $0.1) == nil }
+            .sorted { $0.0 < $1.0 }
+        guard !wanted.isEmpty else {
+            demoPhotoTaken()
+            return
+        }
         isPreparingDemoPhotos = true
-        defer { isPreparingDemoPhotos = false }
 
-        for (index, angle) in wanted {
-            guard let keyframe = animator.timeline.keyframe(ids[index]) else { continue }
+        for (_, id, angle) in wanted {
+            // Stop if the project changed (such as Start Over) while a photo was rendering.
+            guard currentProject?.id == projectID else { break }
+            guard let keyframe = animator.timeline.keyframe(id) else { continue }
             let timeline = animator.timeline
             let snapshot = workspace.snapshot(at: keyframe.poses, characterPoses: keyframe.characterPoses,
                                               keyframedObjects: timeline.keyframedObjectIDs,
@@ -193,7 +225,8 @@ extension AppModel {
             guard let image = try? await CompositionRenderer().render(
                     snapshot: snapshot, backdrop: workspace.backdrop, backdropPose: nil, background: background.image,
                     camera: camera, lighting: captureLighting, look: captureLook),
-                  // The shot may have been deleted, or photographed, while this rendered.
+                  // The project may have changed, or the shot been deleted or photographed, while this rendered.
+                  currentProject?.id == projectID,
                   animator.timeline.keyframe(keyframe.id) != nil, photos.primaryPhoto(for: keyframe.id) == nil,
                   let photo = photos.add(image, lens: angle.lens, keyframe: keyframe.id, camera: camera,
                                          lighting: captureLighting, look: captureLook)
@@ -203,21 +236,35 @@ extension AppModel {
             exports.invalidate()
             documentChanged()
         }
+        isPreparingDemoPhotos = false
+
+        if currentProject?.id != projectID {
+            // A different demo opened meanwhile (Start Over): its own photos were skipped while
+            // these rendered, so fill them in now, unless its opening is still to play.
+            if demoStage != nil, demoStage != .intro, demoIntroTask == nil { await prepareDemoPhotos() }
+            return
+        }
+        demoPhotoTaken()
     }
 
     // MARK: Finish
 
-    /// After a photo is filed: once every shot has one, the demo is finished and the
-    /// storyboard is presented, after a moment for the photo to land.
+    /// After a photo is filed: once the viewer's new shot has its photo (and the demo's own
+    /// shots have theirs), the demo is finished and the storyboard is presented, after a
+    /// moment for the photo to land.
     func demoPhotoTaken() {
-        guard let stage = demoStage, stage != .finished else { return }
-        let keyframes = animator.timeline.keyframes
-        guard !keyframes.isEmpty, keyframes.allSatisfy({ photos.primaryPhoto(for: $0.id) != nil }) else { return }
+        guard demoStage == .activity, let shot = demoNewShot, photos.primaryPhoto(for: shot.id) != nil else { return }
+        let ownStillMissing = demoShotIDs.contains { id in
+            animator.timeline.keyframe(id) != nil && photos.primaryPhoto(for: id) == nil
+        }
+        guard !ownStillMissing else { return }
         setDemoStage(.finished)
-        workspace.setPoseTarget(nil)
+        let projectID = currentProject?.id
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.6))
-            self?.finishedFilmRequest += 1
+            // Not if the viewer has left, or started over, in the meantime.
+            guard let self, self.currentProject?.id == projectID, self.demoStage == .finished else { return }
+            self.finishedFilmRequest += 1
         }
     }
 }

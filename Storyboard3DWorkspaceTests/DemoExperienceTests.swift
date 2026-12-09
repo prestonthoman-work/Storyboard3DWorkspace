@@ -21,7 +21,7 @@ extension SharedStateTests {
             storage = FileManager.default.temporaryDirectory.appending(path: "DemoExperienceTests-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
             ProjectStore.storageOverride = storage
-            UserDefaults.standard.removeObject(forKey: "demoProjectID")
+            UserDefaults.standard.removeObject(forKey: AppModel.demoProjectKey)
         }
 
         private func makeDemo() async throws -> AppModel {

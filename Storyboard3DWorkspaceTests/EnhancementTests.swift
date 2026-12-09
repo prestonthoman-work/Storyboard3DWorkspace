@@ -37,8 +37,8 @@ struct CameraPathTests {
 @MainActor
 struct SlideCaptionTests {
     @Test func captionReadsLikeAStoryboardPanel() {
-        #expect(SlideCaption.caption(shot: "1C", shotType: .closeUp, note: " Car pulls in ") == "SHOT 1C  ·  CU  ·  Car pulls in")
-        #expect(SlideCaption.caption(shot: "3A", shotType: nil, note: "") == "SHOT 3A")
+        #expect(SlideCaption.caption(shot: "Scene 1 · Panel 3", shotType: .closeUp, note: " Car pulls in ") == "SCENE 1 · PANEL 3  ·  CLOSE-UP  ·  Car pulls in")
+        #expect(SlideCaption.caption(shot: "Scene 3 · Panel 1", shotType: nil, note: "") == "SCENE 3 · PANEL 1")
     }
 
     @Test func burningKeepsTheFrameSize() throws {

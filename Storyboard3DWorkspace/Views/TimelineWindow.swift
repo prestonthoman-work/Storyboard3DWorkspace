@@ -5,9 +5,10 @@
 
 import SwiftUI
 
-/// The storyboard, beside the control panel: every shot as a picture, four to a row, grouped
-/// by scene and labeled the way storyboard artists do (1A, 1B, 1C, then 2A when a new scene
-/// starts). Above them, playback and a slim timeline.
+/// The storyboard, beside the control panel: every shot as a panel, three to a row, grouped
+/// by scene and laid out like a classic storyboard sheet: the scene and panel number, the
+/// picture, then boxes for Dialogue, Action / Posing, and Notes, typed right on the panel.
+/// Above them, playback and a slim timeline.
 ///
 /// Choosing a shot puts the whole set back to that moment: where everything stands and how
 /// every character is posed. Changes then save into that shot; Add Shot keeps the set as it
@@ -75,7 +76,7 @@ struct TimelineWindow: View {
     private var emptyState: some View {
         EmptyState(symbol: "rectangle.split.2x2",
                    title: "No shots yet",
-                   message: "Arrange the set, then add a shot to save that moment as panel 1A. Move things and add another, and playback glides between them.") {
+                   message: "Arrange the set, then add a shot to save that moment as Scene 1, Panel 1. Move things and add another, and playback glides between them.") {
             AddKeyframeButton(title: "Add First Shot")
                 .controlSize(.large)
         }
@@ -145,6 +146,9 @@ private struct MoreMenu: View {
                     openWindow(id: StoryboardViewer.windowID)
                 }
                 .disabled(appModel.slideshowCoverage.withPhoto == 0)
+                .help(appModel.slideshowCoverage.withPhoto == 0
+                      ? "Take a photo for a shot first, then play the storyboard full screen"
+                      : "Play the storyboard full screen, one photo per shot")
             }
             Menu("Export", systemImage: "square.and.arrow.up") {
                 ExportItems()
@@ -165,7 +169,7 @@ private struct MoreMenu: View {
 
 // MARK: Storyboard
 
-/// The scenes, each a heading and its shots four to a row.
+/// The scenes, each a heading and its panels three to a row.
 private struct StoryboardSheet: View {
     @Environment(AppModel.self) private var appModel
 
@@ -195,7 +199,7 @@ private struct SceneSection: View {
     @Environment(AppModel.self) private var appModel
     let scene: StoryboardScene
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: 4)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: 3)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -205,7 +209,7 @@ private struct SceneSection: View {
                     .tracking(1.6)
                 SceneTitleField(scene: scene)
                 Spacer(minLength: 8)
-                Text(scene.shots.count == 1 ? "1 shot" : "\(scene.shots.count) shots")
+                Text(scene.shots.count == 1 ? "1 panel" : "\(scene.shots.count) panels")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -249,16 +253,21 @@ private struct SceneTitleField: View {
     }
 }
 
-/// One storyboard panel: its label, the shot's picture (its photo, else a preview of the
-/// moment), and its notes. The selected shot is outlined and marked "Showing in set".
+/// One storyboard panel, like a printed storyboard sheet: SCENE and PANEL across the top,
+/// the shot's picture (its photo, else a preview of the moment), then Dialogue,
+/// Action / Posing, and Notes boxes to type in. The selected shot is outlined and marked
+/// "Showing in set". The trash button deletes the shot (Undo brings it back).
 private struct StoryboardPanel: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let keyframe: Keyframe
     let label: ShotLabel
     /// Photos that have landed on this shot while the storyboard was open, to pop for each.
     @State private var landings = 0
 
     var body: some View {
+        // A plain value, for the landing pop's animation closure.
+        let reduceMotion = reduceMotion
         let timeline = appModel.animator.timeline
         let index = timeline.index(of: keyframe.id) ?? 0
         let isSelected = keyframe.id == appModel.animator.selectedKeyframeID
@@ -266,33 +275,43 @@ private struct StoryboardPanel: View {
         let isPlayingHere = appModel.animator.isPlaying && appModel.animator.playingKeyframeID == keyframe.id
         let isHighlighted = isSelected || isPlayingHere
         let picture = appModel.storyboardImage(for: keyframe.id)
-        let isYourShot = appModel.isDemoYourShot(keyframe.id) && picture?.isPhoto != true
+        let isYourShot = appModel.isDemoYourShot(keyframe.id)
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(label.code)
-                    .font(.title3.weight(.bold).monospaced())
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 14) {
+                PanelHeading(title: "Scene", value: "\(label.scene)")
+                PanelHeading(title: "Panel", value: "\(label.panel)")
                     .foregroundStyle(isSelected ? Color.accentColor : .primary)
                 if let shotType = keyframe.shotType {
-                    Text(shotType.abbreviation)
-                        .font(.caption.weight(.bold).monospaced())
+                    Label(shotType.name, systemImage: shotType.symbol)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(shotType.hint)
                 }
                 Spacer(minLength: 4)
-                Text(keyframe.time.formatted(.number.precision(.fractionLength(1))) + " s")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                Button(role: .destructive) {
+                    withAnimation(.snappy) { appModel.deleteKeyframe(keyframe.id) }
+                } label: {
+                    Label("Delete Panel", systemImage: "trash")
+                }
+                .labelStyle(.iconOnly)
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
+                .help("Delete this panel. Undo brings it back.")
+                .accessibilityLabel("Delete scene \(label.scene), panel \(label.panel)")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            PanelRule()
 
             Button {
                 withAnimation(.snappy) { appModel.selectKeyframe(keyframe) }
             } label: {
                 ZStack {
                     Rectangle().fill(.white.opacity(0.05))
-                    if isYourShot {
-                        YourShotPlaceholder()
-                            .transition(.opacity)
-                    } else if let picture {
+                    if let picture {
                         Image(uiImage: picture.image)
                             .resizable()
                             .aspectRatio(16 / 9, contentMode: .fill)
@@ -311,17 +330,23 @@ private struct StoryboardPanel: View {
                             .padding(.vertical, 4)
                             .background(Color.accentColor, in: Capsule())
                             .padding(6)
-                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if let picture, !isYourShot {
+                    if let picture {
                         Image(systemName: picture.isPhoto ? "camera.fill" : "cube.transparent")
                             .font(.caption2)
                             .padding(6)
                             .background(.black.opacity(0.45), in: Circle())
                             .padding(6)
                             .help(picture.isPhoto ? "Photo" : "Preview. Take a photo to replace it.")
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if isYourShot {
+                        YourShotBadge()
+                            .transition(.opacity)
                     }
                 }
                 .overlay {
@@ -332,7 +357,8 @@ private struct StoryboardPanel: View {
                 // A photo landing on this shot: a quick pop and a flash of light.
                 .keyframeAnimator(initialValue: LandingPop(), trigger: landings) { content, pop in
                     content
-                        .scaleEffect(pop.scale)
+                        // With Reduce Motion, just the flash.
+                        .scaleEffect(reduceMotion ? 1 : pop.scale)
                         .overlay {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(.white.opacity(pop.flash))
@@ -354,17 +380,32 @@ private struct StoryboardPanel: View {
             .buttonStyle(.plain)
             .hoverEffect(.lift)
             .help("Show this moment in the set")
+            // Dragged by its picture, so the writing boxes below stay easy to type in.
+            .draggable(keyframe.id.uuidString)
+            .padding(12)
 
-            Text(keyframe.note.isEmpty ? "No notes" : keyframe.note)
-                .font(.callout)
-                .foregroundStyle(keyframe.note.isEmpty ? .tertiary : .secondary)
-                .lineLimit(3, reservesSpace: true)
+            PanelRule()
+            PanelBox(title: "Dialogue", placeholder: "What's said, if anything", text: keyframe.dialogue) {
+                appModel.setDialogue($0, forKeyframe: keyframe.id)
+            }
+            PanelRule()
+            PanelBox(title: "Action / Posing", placeholder: "What happens, and how everyone is posed", text: keyframe.action) {
+                appModel.setAction($0, forKeyframe: keyframe.id)
+            }
+            PanelRule()
+            PanelBox(title: "Notes", placeholder: "Camera, timing, sound, anything else", text: keyframe.note) {
+                appModel.setNote($0, forKeyframe: keyframe.id)
+            }
+        }
+        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 1)
         }
         .animation(.snappy, value: isHighlighted)
         .onChange(of: appModel.photoLanding) { _, landing in
             if landing?.keyframeID == keyframe.id { landings += 1 }
         }
-        .draggable(keyframe.id.uuidString)
         .dropDestination(for: String.self) { items, _ in
             guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
             withAnimation(.snappy) { appModel.moveKeyframe(id, to: index) }
@@ -394,14 +435,66 @@ private struct StoryboardPanel: View {
             }
             .disabled(index == timeline.keyframes.count - 1)
             Divider()
-            Button("Delete Shot", systemImage: "trash", role: .destructive) {
+            Button("Delete Panel", systemImage: "trash", role: .destructive) {
                 withAnimation(.snappy) { appModel.deleteKeyframe(keyframe.id) }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Scene \(label.scene), panel \(label.panel)\(keyframe.shotType.map { ", \($0.name)" } ?? "")")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// "SCENE 1" or "PANEL 2" across the top of a panel.
+private struct PanelHeading: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(title.uppercased())
+                .font(.caption2.weight(.heavy))
+                .tracking(1.2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.title3.weight(.bold).monospacedDigit())
+        }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Shot \(label.code)\(keyframe.shotType.map { ", \($0.name)" } ?? "")\(keyframe.note.isEmpty ? "" : ", \(keyframe.note)")")
-        .accessibilityHint("Shows this moment in the set")
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// The line between a panel's sections.
+private struct PanelRule: View {
+    var body: some View {
+        Rectangle()
+            .fill(.white.opacity(0.18))
+            .frame(height: 1)
+    }
+}
+
+/// One of a panel's writing boxes: its label in the corner and the text, typed in place.
+/// Saves as you type, like the shot notes in the control panel.
+private struct PanelBox: View {
+    let title: String
+    let placeholder: String
+    let text: String
+    let save: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title.uppercased() + ":")
+                .font(.caption2.weight(.heavy))
+                .tracking(1.2)
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: Binding(get: { text }, set: save), axis: .vertical)
+                .font(.callout)
+                .textFieldStyle(.plain)
+                .lineLimit(2...4)
+                .accessibilityLabel(title)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -425,6 +518,9 @@ private struct ExportItems: View {
                 appModel.exportAnimatic()
             }
             .disabled(!appModel.canExportAnimatic)
+            .help(appModel.canExportAnimatic
+                  ? "A rough video of the scene: objects move while the camera glides between your photo angles"
+                  : "Needs at least two shots and a photo of one, so the camera has an angle to start from")
             if appModel.captureLook.depthOfField != nil {
                 Toggle("Depth of Field (slower)", isOn: $exports.animaticDepthOfField)
             }
@@ -452,7 +548,7 @@ private struct ExportItems: View {
                     Text(layout.label).tag(layout)
                 }
             }
-            Toggle("Include Notes", isOn: $exports.sheetIncludesNotes)
+            Toggle("Include Dialogue, Action, and Notes", isOn: $exports.sheetIncludesNotes)
             Button("Export Storyboard Sheet", systemImage: "doc.richtext") {
                 appModel.exportStoryboardSheet()
             }

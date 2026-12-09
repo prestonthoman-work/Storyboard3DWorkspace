@@ -68,8 +68,12 @@ final class CompositionRenderer {
         let subject = scene.clone(recursive: true)
         subject.findEntity(named: WorkspaceScene.selectionIndicatorName)?.removeFromParent()
         subject.findEntity(named: WorkspaceScene.onionSkinName)?.removeFromParent()
-        subject.findEntity(named: WorkspaceScene.poseTargetName)?.removeFromParent()
         subject.findEntity(named: WorkspaceScene.moveGripName)?.removeFromParent()
+        // The rim's dial markings are controls, not part of the set: the pointer, arrows and
+        // angle readout, and the degree ticks and labels on the lip.
+        for name in Self.rimMarkingNames {
+            subject.findEntity(named: name)?.removeFromParent()
+        }
         stripInteraction(from: subject)
         subject.transform = Transform(matrix: scene.transformMatrix(relativeTo: nil))
         return subject
@@ -475,6 +479,9 @@ final class CompositionRenderer {
     }
 
     nonisolated fileprivate static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// Parts of the turntable rim left out of photos (see `TurntableRim`).
+    static let rimMarkingNames = ["TurntableMarks", "TurntableTicks", "DialLabels"]
 
     private static func stripInteraction(from entity: Entity) {
         entity.components.remove(ManipulationComponent.self)

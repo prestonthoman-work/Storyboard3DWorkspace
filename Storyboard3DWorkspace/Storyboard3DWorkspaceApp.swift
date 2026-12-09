@@ -72,10 +72,14 @@ struct Storyboard3DWorkspaceApp: App {
         .defaultSize(width: 1180, height: 820)
         .windowResizability(.contentMinSize)
         .defaultWindowPlacement { _, context in
+            #if DEBUG
+            // Presentation captures can ask for the storyboard straight ahead instead.
+            if UserDefaults.standard.bool(forKey: "PCTimelineFront") { return WindowPlacement() }
+            #endif
             if let main = context.windows.first(where: { $0.id == Self.mainWindowID }) {
-                WindowPlacement(.trailing(main))
+                return WindowPlacement(.trailing(main))
             } else {
-                WindowPlacement(.utilityPanel)
+                return WindowPlacement(.utilityPanel)
             }
         }
 

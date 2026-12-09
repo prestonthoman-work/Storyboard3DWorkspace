@@ -20,7 +20,7 @@ struct SetPanel: View {
 
             HintRow(hints: [
                 ("arrow.trianglehead.2.clockwise.rotate.90", "Pinch the brass rim and drag to spin the whole set"),
-                ("hand.draw", "Slide the set by the brass pull on its front edge"),
+                ("hand.draw", "Slide the set by the brass handle on its front edge"),
             ])
         }
     }

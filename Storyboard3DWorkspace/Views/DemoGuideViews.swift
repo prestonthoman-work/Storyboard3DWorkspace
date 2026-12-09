@@ -2,60 +2,45 @@
 //  DemoGuideViews.swift
 //  Storyboard3DWorkspace
 //
-//  The demo's guided moments in the panel, the set, and the storyboard, plus quick poses,
+//  The demo's activity card and the storyboard's "Your shot" badge, plus quick poses,
 //  which every project has.
 //
 
 import SwiftUI
 
-/// The demo's one task, at the top of the panel: watch, pose the character to match the
-/// outline, then take the photo. Hidden in other projects and once the demo is finished.
+/// The demo's activity, at the top of the panel: watch the scene, then three short steps to
+/// make a shot of your own. Each step is one button; finished steps get a check, and only
+/// the current step shows its button, so there's always exactly one thing to do next.
+/// Hidden in other projects and once the demo is finished.
 struct DemoTaskCard: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        if let stage = appModel.demoStage, stage != .finished, let yours = appModel.demoYourShot,
-           let character = appModel.objects.first(where: { $0.id == yours.characterID }) {
-            let shot = appModel.shotCode(yours.keyframe.id)
-            VStack(alignment: .leading, spacing: 12) {
-                Label("Your Shot · \(shot)", systemImage: "sparkles")
-                    .font(.headline)
-                    .foregroundStyle(Color.accentColor)
-
-                switch stage {
-                case .intro:
-                    Text(appModel.animator.isPlaying ? "Watch the scene play out…" : "Place the set to watch the scene play out.")
+        if let stage = appModel.demoStage, stage != .finished, let activity = appModel.demoActivity,
+           stage == .intro || appModel.demoStep != nil {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label {
+                        Text("Make Your Own Shot")
+                    } icon: {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .font(.title3.weight(.bold))
+                    Text(stage == .intro
+                         ? (appModel.animator.isPlaying ? "Watch the scene first. Your turn comes right after."
+                                                        : "The scene plays as soon as the set is in place.")
+                         : "Three quick steps, and your shot joins the storyboard.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                case .pose:
-                    if appModel.isPosingDemoShot {
-                        Text("Pose \(character.name) to match the glowing outline.")
-                            .font(.title3.weight(.semibold))
-                        PoseMatchMeter(match: appModel.demoPoseMatch ?? 0)
-                        QuickPoseRow(characterID: character.id)
-                        Text("Try a quick pose, or open Pose and move \(character.name)'s joints by hand.")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        goToShot(yours.keyframe, label: "Go to Your Shot")
-                    }
-                case .photo:
-                    Text("\(character.name) is in place. Take the photo for shot \(shot).")
-                        .font(.title3.weight(.semibold))
-                    Button {
-                        withAnimation(.smooth) {
-                            if appModel.animator.selectedKeyframeID != yours.keyframe.id { appModel.selectKeyframe(yours.keyframe) }
-                            appModel.isCustomizing = false
-                            appModel.beginTakingPhoto()
-                        }
-                    } label: {
-                        Label("Take Photo", systemImage: "camera.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(appModel.isTakingPhoto)
-                case .finished:
-                    EmptyView()
                 }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(AppModel.DemoStep.allCases, id: \.self) { step in
+                        row(step, activity: activity, current: appModel.demoStep)
+                    }
+                }
+                .opacity(stage == .intro ? 0.5 : 1)
             }
             .padding(UI.sectionPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,59 +49,101 @@ struct DemoTaskCard: View {
                 RoundedRectangle(cornerRadius: UI.smallCorner * 2, style: .continuous)
                     .strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 2)
             }
+            .animation(.snappy, value: appModel.demoStep)
             .animation(.snappy, value: stage)
         }
     }
 
-    private func goToShot(_ keyframe: Keyframe, label: String) -> some View {
-        Button {
-            withAnimation(.snappy) { appModel.selectKeyframe(keyframe) }
-        } label: {
-            Label(label, systemImage: "arrow.right.circle.fill")
+    private func title(_ step: AppModel.DemoStep, activity: StarterScene.DemoActivity) -> String {
+        switch step {
+        case .addShot: "Add a new shot"
+        case .pose: activity.instruction
+        case .photo: "Take a photo of it"
         }
-        .buttonStyle(.borderedProminent)
     }
-}
 
-/// How close the pose is to the target, as a bar and a percentage.
-struct PoseMatchMeter: View {
-    let match: Double
+    @ViewBuilder
+    private func row(_ step: AppModel.DemoStep, activity: StarterScene.DemoActivity, current: AppModel.DemoStep?) -> some View {
+        let isDone = current.map { step.rawValue < $0.rawValue } ?? false
+        let isCurrent = step == current
 
-    var body: some View {
-        let isClose = match >= AppModel.poseMatchThreshold - 0.1
-        HStack(spacing: 12) {
-            ProgressView(value: match)
-                .tint(isClose ? .green : .accentColor)
-            Text(match.formatted(.percent.precision(.fractionLength(0))))
-                .font(.title3.weight(.bold).monospacedDigit())
-                .contentTransition(.numericText(value: match))
-                .frame(minWidth: 60, alignment: .trailing)
-        }
-        .animation(.snappy, value: match)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Pose match")
-        .accessibilityValue(match.formatted(.percent.precision(.fractionLength(0))))
-    }
-}
-
-/// Over the target outline in the set: the match, large enough to read from where you stand.
-struct PoseMatchReadout: View {
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        if let match = appModel.demoPoseMatch, appModel.demoPoseTarget != nil {
-            VStack(spacing: 2) {
-                Text("Match the outline")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(match.formatted(.percent.precision(.fractionLength(0))))
-                    .font(.title.weight(.bold).monospacedDigit())
-                    .contentTransition(.numericText(value: match))
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(isDone ? Color.green : isCurrent ? Color.accentColor : Color.white.opacity(0.12))
+                if isDone {
+                    Image(systemName: "checkmark")
+                        .font(.callout.weight(.bold))
+                } else {
+                    Text("\(step.rawValue + 1)")
+                        .font(.callout.weight(.bold).monospacedDigit())
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .glassBackgroundEffect(in: Capsule())
-            .animation(.snappy, value: match)
+            .frame(width: 30, height: 30)
+            .foregroundStyle(.white)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title(step, activity: activity))
+                    .font(isCurrent ? .title3.weight(.semibold) : .body)
+                    .foregroundStyle(isCurrent ? .primary : isDone ? .secondary : .tertiary)
+                    .padding(.top, isCurrent ? 1 : 4)
+                if isCurrent {
+                    Text(hint(step, activity: activity))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    action(step, activity: activity)
+                        .controlSize(.large)
+                        .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Step \(step.rawValue + 1) of 3: \(title(step, activity: activity))\(isDone ? ", done" : "")")
+    }
+
+    private func hint(_ step: AppModel.DemoStep, activity: StarterScene.DemoActivity) -> String {
+        switch step {
+        case .addShot:
+            "It's added after the last panel, starting from that moment."
+        case .pose:
+            "One tap, then look at \(activity.character) in the set."
+        case .photo:
+            appModel.isTakingPhoto
+                ? "Look at the set through the frame, then press the shutter."
+                : "The camera opens in the set. Frame the moment, then press the shutter."
+        }
+    }
+
+    @ViewBuilder
+    private func action(_ step: AppModel.DemoStep, activity: StarterScene.DemoActivity) -> some View {
+        switch step {
+        case .addShot:
+            Button {
+                withAnimation(.snappy) { appModel.demoAddShot() }
+            } label: {
+                Label("Add Shot", systemImage: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.accentColor)
+        case .pose:
+            Button {
+                withAnimation(.snappy) { appModel.demoPoseCharacter() }
+            } label: {
+                Label(QuickPoseRow.shortName(activity.pose), systemImage: activity.pose.symbol)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.accentColor)
+        case .photo:
+            Button {
+                withAnimation(.smooth) { appModel.demoTakePhoto() }
+            } label: {
+                Label("Take Photo", systemImage: "camera.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.accentColor)
+            .disabled(appModel.isTakingPhoto)
         }
     }
 }
@@ -175,23 +202,14 @@ struct QuickPoseRow: View {
     }
 }
 
-/// The storyboard's picture for the viewer's shot until it has a photo.
-struct YourShotPlaceholder: View {
+/// Marks the viewer's own shot in the storyboard during the demo.
+struct YourShotBadge: View {
     var body: some View {
-        ZStack {
-            Rectangle().fill(Color.accentColor.opacity(0.08))
-            VStack(spacing: 6) {
-                Image(systemName: "camera.viewfinder")
-                    .font(.title)
-                Text("Your shot")
-                    .font(.callout.weight(.bold))
-            }
-            .foregroundStyle(Color.accentColor)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                .padding(3)
-        }
+        Label("Your shot", systemImage: "sparkles")
+            .font(.caption2.weight(.bold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.accentColor, in: Capsule())
+            .padding(6)
     }
 }

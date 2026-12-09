@@ -273,6 +273,8 @@ class AppModel {
                 let keyframe = animator.addKeyframe()
                 animator.setShotType(shot.shotType, for: keyframe.id)
                 animator.setNote(shot.note, for: keyframe.id)
+                animator.setDialogue(shot.dialogue, for: keyframe.id)
+                animator.setAction(shot.action, for: keyframe.id)
                 if shot.time > keyframe.time { _ = animator.retimeKeyframe(keyframe.id, to: shot.time) }
             }
             if let first = animator.timeline.keyframes.first {
@@ -280,14 +282,25 @@ class AppModel {
                 animator.select(first)
             }
         } else if starter.isAnimated {
+            // A moving prop (the street corner's car): one shot before it moves, one after,
+            // with the storyboard's boxes filled in from `scripts` when the starter has them.
+            let scripts = starter.motionShots
+            func label(_ index: Int, default shotType: ShotType) {
+                guard let id = animator.selectedKeyframeID else { return }
+                let script = scripts.indices.contains(index) ? scripts[index] : nil
+                animator.setShotType(script?.shotType ?? shotType, for: id)
+                animator.setDialogue(script?.dialogue ?? "", for: id)
+                animator.setAction(script?.action ?? "", for: id)
+                animator.setNote(script?.note ?? "", for: id)
+            }
             animator.addKeyframe()
-            animator.setShotType(.establishing, for: animator.selectedKeyframeID!)
+            label(0, default: .establishing)
             for (placement, object) in placed {
                 guard let target = placement.movesTo else { continue }
                 object.position = [target.x, object.position.y, target.y]
             }
             animator.addKeyframe()
-            animator.setShotType(.wide, for: animator.selectedKeyframeID!)
+            label(1, default: .wide)
         }
         if starter.locksProps {
             lockedObjectIDs = Set(props)
@@ -313,7 +326,11 @@ class AppModel {
         return projects.first { $0.id == id }
     }
 
-    static let demoProjectKey = "demoProjectID"
+    /// Where the demo's project ID is kept. A separate key while projects are stored elsewhere
+    /// (the Debug presentation capture), so that copy never replaces the real demo.
+    static var demoProjectKey: String {
+        ProjectStore.storageOverride == nil ? "demoProjectID" : "demoProjectID-override"
+    }
 
     /// Opens the prepared demo, making it first if it doesn't exist yet (or `fresh` is set,
     /// which replaces the old one with a new copy). Returns false if it couldn't be opened.
@@ -325,10 +342,12 @@ class AppModel {
                 guard saveNow() else { return false }
             }
             UserDefaults.standard.removeObject(forKey: Self.demoStageKey(existing.id))
+            UserDefaults.standard.removeObject(forKey: Self.demoShotsKey(existing.id))
             deleteProject(existing.id)
         }
         guard await createProject(from: .walkHome), let id = currentProject?.id else { return false }
         UserDefaults.standard.set(id.uuidString, forKey: Self.demoProjectKey)
+        UserDefaults.standard.set(animator.timeline.keyframes.map(\.id.uuidString), forKey: Self.demoShotsKey(id))
         refreshDemoStage()
         return true
     }
@@ -567,6 +586,9 @@ class AppModel {
     /// Diameter of the round base, in centimeters.
     var baseWidth: Double = BaseSizeLimits.defaultWidth {
         didSet {
+            // Undo and redo set the width back even when it didn't change; re-placing the
+            // base then would throw away wherever the user moved it.
+            guard baseWidth != oldValue else { return }
             workspace.setBaseSize(baseMeters)
             // A floating base moves out so a bigger one still clears the panel.
             if tablePlacement != .onTable { workspace.placeBaseFloating() }
@@ -1984,6 +2006,7 @@ class AppModel {
         checkpoint()
         keyframeNotice = nil
         animator.addKeyframe()
+        fillDemoShotIfNew(animator.selectedKeyframeID)
         SoundEffects.play(.tick, on: workspace.baseAnchor, gain: -12, pitchVariation: 0)
         focusedKeyframePhotoID = nil
         exports.invalidate()
@@ -1999,8 +2022,6 @@ class AppModel {
     /// Call after any edit to the scene. Once held or falling objects settle, the
     /// arrangement is saved into the selected keyframe.
     func sceneEdited() {
-        // A pose close enough to the demo's target snaps onto it before it's saved.
-        checkDemoPoseMatch()
         autoSaveTask?.cancel()
         autoSaveTask = Task { [weak self] in
             // Let gravity finish so the saved pose is where things come to rest (at most ~2 s).
@@ -2026,7 +2047,7 @@ class AppModel {
         lastShotUpdate = (changed, .now)
         if !wasOnKeyframe, let keyframe = animator.timeline.keyframe(changed),
            let number = animator.number(of: changed) {
-            keyframeNotice = "Added shot \(shotCode(number: number)) at \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) s to hold your change."
+            keyframeNotice = "Added \(shotName(number: number)) at \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) s to hold your change."
             exports.invalidate()
         }
         keyframesChanged([changed])
@@ -2034,12 +2055,12 @@ class AppModel {
 
     /// Keyframes whose content changed. Their photos no longer show them, so they're
     /// re-rendered from their saved angles, or, if that's off or impossible (photos taken
-    /// before angles were saved), moved to the library.
+    /// before angles were saved), taken off the shot (kept in the project's photos).
     private func keyframesChanged(_ keyframeIDs: [Keyframe.ID]) {
         let (jobs, detached) = photoSync.prepare(keyframeIDs, timeline: animator.timeline, canRender: background != nil)
         for (keyframe, count) in detached {
             if let number = animator.number(of: keyframe) {
-                keyframeNotice = "Shot \(shotCode(number: number)) changed, so its \(count == 1 ? "photo no longer matches and was set aside" : "\(count) photos no longer match and were set aside")."
+                keyframeNotice = "\(shotName(number: number)) changed, so its \(count == 1 ? "photo no longer matches and was taken off it" : "\(count) photos no longer match and were taken off it"). Take a new photo for it."
             }
         }
         if !detached.isEmpty {
@@ -2115,6 +2136,11 @@ class AppModel {
         keyframeNotice = nil
         exports.invalidate()
         documentChanged()
+        // In the demo, deleting the one shot still waiting for a photo can leave the
+        // activity complete, which finishes it.
+        if demoStage != nil, demoStage != .intro, demoIntroTask == nil, !isPreparingDemoPhotos {
+            demoPhotoTaken()
+        }
     }
 
     /// Copies a keyframe's poses and notes into a new keyframe right after it. Photos stay
@@ -2315,6 +2341,23 @@ class AppModel {
         return shotCode(keyframes[number - 1].id)
     }
 
+    /// Where a shot sits in the storyboard, spelled out for headings and menus:
+    /// "Scene 1 · Panel 2".
+    func shotTitle(_ id: Keyframe.ID) -> String {
+        animator.timeline.label(of: id)?.title ?? "Shot"
+    }
+
+    /// The same, for use in a sentence: "Scene 1, Panel 2".
+    func shotName(_ id: Keyframe.ID) -> String {
+        animator.timeline.label(of: id).map { "Scene \($0.scene), Panel \($0.panel)" } ?? "this shot"
+    }
+
+    func shotName(number: Int) -> String {
+        let keyframes = animator.timeline.keyframes
+        guard keyframes.indices.contains(number - 1) else { return "shot \(number)" }
+        return shotName(keyframes[number - 1].id)
+    }
+
     /// Starts a new scene with a new shot, holding the scene as it is now.
     func addScene() {
         addKeyframe()
@@ -2344,22 +2387,42 @@ class AppModel {
         documentChanged()
     }
 
+    func setDialogue(_ dialogue: String, forKeyframe id: Keyframe.ID) {
+        animator.setDialogue(dialogue, for: id)
+        exports.invalidate()
+        documentChanged()
+    }
+
+    func setAction(_ action: String, forKeyframe id: Keyframe.ID) {
+        animator.setAction(action, for: id)
+        exports.invalidate()
+        documentChanged()
+    }
+
     // MARK: Demo guide
 
     /// How far the viewer has got through the prepared demo. The rest is in AppModel+Demo.swift.
     enum DemoStage: String {
         /// The shots haven't been played for the viewer yet.
         case intro
-        /// The viewer's shot is waiting for its character to be posed to match the target.
-        case pose
-        /// Posed: the viewer's shot is waiting for its photo.
-        case photo
-        /// Every shot has a photo, and the finished storyboard has been shown.
+        /// The activity: add a shot, pose a character in it, and photograph it. Which step
+        /// the viewer is on is worked out from the storyboard (see `demoStep`).
+        case activity
+        /// The viewer's shot has its photo, and the finished storyboard has been shown.
         case finished
+
+        /// Reads a saved stage. Demos saved while the activity was posing to an outline
+        /// ("pose", "photo") pick up at the activity.
+        init(stored: String) {
+            self = DemoStage(rawValue: stored) ?? (stored == "pose" || stored == "photo" ? .activity : .intro)
+        }
     }
 
     /// Where the open demo is. Nil for every other project.
     var demoStage: DemoStage?
+    /// The open demo's own shots, in the starter's order, so the ready-made photos stay with
+    /// the right shots, and the viewer's new shot can be told apart from them.
+    var demoShotIDs: [Keyframe.ID] = []
     /// The intro playback, while it runs.
     @ObservationIgnored var demoIntroTask: Task<Void, Never>?
     /// Rendering the demo's ready-made photos.

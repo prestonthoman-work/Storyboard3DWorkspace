@@ -31,17 +31,17 @@ enum ShotType: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// The short form printed on storyboard panels.
-    var abbreviation: String {
+    /// What the framing means in plain words, for anyone new to storyboards.
+    var hint: String {
         switch self {
-        case .establishing: "EST"
-        case .wide: "WS"
-        case .medium: "MS"
-        case .closeUp: "CU"
-        case .extremeCloseUp: "ECU"
-        case .overTheShoulder: "OTS"
-        case .pointOfView: "POV"
-        case .aerial: "AERIAL"
+        case .establishing: "The whole place, so we know where we are"
+        case .wide: "Everyone head to toe, with room around them"
+        case .medium: "From the waist up"
+        case .closeUp: "A face or one thing fills the frame"
+        case .extremeCloseUp: "Just the eyes, a hand, or a small detail"
+        case .overTheShoulder: "From behind one character, looking at another"
+        case .pointOfView: "What a character sees, through their eyes"
+        case .aerial: "Looking down from high above"
         }
     }
 

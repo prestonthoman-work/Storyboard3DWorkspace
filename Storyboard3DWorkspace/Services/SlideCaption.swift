@@ -5,12 +5,13 @@
 
 import UIKit
 
-/// Burns a storyboard caption ("SHOT 1C · WS · Car pulls in") into the lower left of a
+/// Burns a storyboard caption ("SCENE 1 · PANEL 3 · WIDE · Car pulls in") into the lower left of a
 /// frame, on a soft dark band so it reads over any photo.
 enum SlideCaption {
+    /// - Parameter shot: Where the shot sits in the storyboard, like "Scene 1 · Panel 3".
     static func caption(shot: String, shotType: ShotType?, note: String, camera: String? = nil) -> String {
-        var parts = ["SHOT " + shot]
-        if let shotType { parts.append(shotType.abbreviation) }
+        var parts = [shot.uppercased()]
+        if let shotType { parts.append(shotType.name.uppercased()) }
         if let camera { parts.append(camera) }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { parts.append(trimmed) }

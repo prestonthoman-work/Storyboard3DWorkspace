@@ -14,6 +14,7 @@ struct StoryboardViewer: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum Phase { case title, shots, end }
     @State private var phase = Phase.title
     @State private var index = 0
@@ -25,17 +26,21 @@ struct StoryboardViewer: View {
 
     private struct Shot: Identifiable {
         let id: Keyframe.ID
-        let number: Int
+        /// The storyboard label, like 1A, matching the storyboard window.
+        let label: String
         let image: UIImage
         let note: String
         let shotType: ShotType?
     }
 
     private var shots: [Shot] {
-        appModel.animator.timeline.keyframes.enumerated().compactMap { offset, keyframe in
+        let timeline = appModel.animator.timeline
+        let labels = timeline.labels
+        return timeline.keyframes.compactMap { keyframe in
             guard let photo = appModel.photos.primaryPhoto(for: keyframe.id),
                   let image = appModel.photos.image(for: photo) else { return nil }
-            return Shot(id: keyframe.id, number: offset + 1, image: image, note: keyframe.note, shotType: keyframe.shotType)
+            return Shot(id: keyframe.id, label: labels[keyframe.id]?.code ?? "", image: image,
+                        note: keyframe.note, shotType: keyframe.shotType)
         }
     }
 
@@ -67,13 +72,14 @@ struct StoryboardViewer: View {
                 Image(uiImage: shot.image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .scaleEffect(1 + zoom * 0.06)
+                    // The slow push-in is skipped with Reduce Motion.
+                    .scaleEffect(reduceMotion ? 1 : 1 + zoom * 0.06)
                     .id(shot.id)
                     .transition(.opacity)
 
                 caption(for: shot, total: shots.count)
                     .id("caption-\(shot.id)")
-                    .transition(.opacity.combined(with: .offset(y: 8)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
 
                 controls(count: shots.count)
                     .opacity(showsControls ? 1 : 0)
@@ -132,7 +138,7 @@ struct StoryboardViewer: View {
             VStack(spacing: 8) {
                 Text(appModel.projectName)
                     .font(.system(size: 48, weight: .bold, design: .serif))
-                Text("\(shots.count) shots, storyboarded in 3D")
+                Text(shots.count == 1 ? "1 shot, storyboarded in 3D" : "\(shots.count) shots, storyboarded in 3D")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -158,7 +164,7 @@ struct StoryboardViewer: View {
 
     private func caption(for shot: Shot, total: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("SHOT \(String(format: "%02d", shot.number))" + (shot.shotType.map { "  ·  \($0.name.uppercased())" } ?? ""))
+            Text("SHOT \(shot.label)" + (shot.shotType.map { "  ·  \($0.name.uppercased())" } ?? ""))
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .tracking(3)
                 .foregroundStyle(.white.opacity(0.7))
@@ -223,8 +229,14 @@ struct StoryboardViewer: View {
 
     private func advance(by step: Int, count: Int) {
         guard count > 0 else { return }
+        // Next on the last shot goes to the end card, as playing through does;
+        // Previous stops at the first shot.
+        if index + step >= count {
+            withAnimation(.easeInOut(duration: 0.9)) { phase = .end }
+            return
+        }
         withAnimation(.easeInOut(duration: 0.9)) {
-            index = (index + step + count) % count
+            index = max(index + step, 0)
         }
         startShot()
     }
@@ -253,7 +265,8 @@ private struct ShareVideoButton: View {
 
     var body: some View {
         let exports = appModel.exports
-        if let file = exports.exportedFile {
+        // Only a video export is shared from here: the last export could be a PDF sheet or a CSV.
+        if let file = exports.exportedFile, file.url.pathExtension.lowercased() == "mp4" {
             ShareLink(item: file.url) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }

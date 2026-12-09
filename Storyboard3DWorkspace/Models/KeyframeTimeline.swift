@@ -15,6 +15,10 @@ struct Keyframe: Identifiable {
     var poses: [ObjectID: Transform]
     /// Free-form shot notes, printed on the storyboard sheet.
     var note = ""
+    /// What's said in the shot, printed under "Dialogue" on the storyboard.
+    var dialogue = ""
+    /// What the characters do and how they're posed, printed under "Action / Posing".
+    var action = ""
     /// How the shot is framed: wide, close-up, and so on.
     var shotType: ShotType?
     /// Each character's body pose. Where the character stands is in `poses`.
@@ -37,6 +41,12 @@ struct ShotLabel: Equatable {
     var shot: Int
 
     var code: String { "\(scene)\(Self.letters(for: shot))" }
+
+    /// The panel's number within its scene, counting from 1.
+    var panel: Int { shot + 1 }
+
+    /// Spelled out for the storyboard, like "Scene 1 · Panel 2".
+    var title: String { "Scene \(scene) · Panel \(panel)" }
 
     /// A, B, … Z, then AA, AB, …
     static func letters(for index: Int) -> String {
@@ -98,13 +108,15 @@ struct KeyframeTimeline {
     /// so the timing between the existing keyframes doesn't change.
     @discardableResult
     mutating func insert(_ poses: [ObjectID: Transform], characters: [ObjectID: CharacterPose] = [:],
-                         after id: Keyframe.ID, note: String = "", shotType: ShotType? = nil,
+                         after id: Keyframe.ID, note: String = "", dialogue: String = "", action: String = "",
+                         shotType: ShotType? = nil,
                          holds: Bool = false) -> Keyframe? {
         guard let index = index(of: id) else { return nil }
         for later in keyframes.indices where later > index {
             keyframes[later].time += Self.spacing
         }
-        let keyframe = Keyframe(time: keyframes[index].time + Self.spacing, poses: poses, note: note, shotType: shotType,
+        let keyframe = Keyframe(time: keyframes[index].time + Self.spacing, poses: poses, note: note,
+                                dialogue: dialogue, action: action, shotType: shotType,
                                 characterPoses: characters, holds: holds)
         keyframes.insert(keyframe, at: index + 1)
         return keyframe
@@ -129,6 +141,7 @@ struct KeyframeTimeline {
     mutating func duplicate(_ id: Keyframe.ID) -> Keyframe? {
         guard let original = keyframe(id) else { return nil }
         return insert(original.poses, characters: original.characterPoses, after: id, note: original.note,
+                      dialogue: original.dialogue, action: original.action,
                       shotType: original.shotType, holds: original.holds)
     }
 
@@ -177,6 +190,16 @@ struct KeyframeTimeline {
     mutating func setNote(_ note: String, for id: Keyframe.ID) {
         guard let index = index(of: id) else { return }
         keyframes[index].note = note
+    }
+
+    mutating func setDialogue(_ dialogue: String, for id: Keyframe.ID) {
+        guard let index = index(of: id) else { return }
+        keyframes[index].dialogue = dialogue
+    }
+
+    mutating func setAction(_ action: String, for id: Keyframe.ID) {
+        guard let index = index(of: id) else { return }
+        keyframes[index].action = action
     }
 
     // MARK: Scenes

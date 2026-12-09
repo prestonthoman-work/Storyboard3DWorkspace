@@ -103,6 +103,25 @@ extension SharedStateTests {
             #expect(app.base.name == "Grass")
         }
 
+        /// Undo used to put a floating set back at its starting spot, wherever it had been
+        /// slid to (in the Simulator it looked like the set vanished).
+        @Test func undoLeavesAMovedSetWhereItIs() async throws {
+            let app = try await makeApp()
+            let start = app.workspace.baseAnchor.position(relativeTo: nil)
+            app.dragBase(to: start)
+            app.dragBase(to: start + SIMD3(0.4, 0.3, 0.1))
+            app.endBaseDrag()
+            let moved = app.workspace.baseAnchor.position(relativeTo: nil)
+            #expect(simd_distance(moved, start) > 0.3)
+
+            app.applyBaseTemplate(.sand)
+            app.undo()
+            #expect(app.base.name == "Grass")
+            #expect(simd_distance(app.workspace.baseAnchor.position(relativeTo: nil), moved) < 0.001)
+            app.redo()
+            #expect(simd_distance(app.workspace.baseAnchor.position(relativeTo: nil), moved) < 0.001)
+        }
+
         // MARK: Editing objects
 
         @Test func recolorUpdatesAutomaticNamesButKeepsCustomOnes() async throws {
@@ -536,7 +555,8 @@ extension SharedStateTests {
 
             for _ in 0..<2 {
                 app.addKeyframe()
-                app.photos.add(solidImage(), lens: .normal, keyframe: try #require(app.animator.selectedKeyframeID))
+                let keyframe = try #require(app.animator.selectedKeyframeID)
+                app.photos.add(solidImage(), lens: .normal, keyframe: keyframe)
             }
             app.exports.slideshowSecondsPerShot = 1.5
             app.exports.slideshowCrossfade = false

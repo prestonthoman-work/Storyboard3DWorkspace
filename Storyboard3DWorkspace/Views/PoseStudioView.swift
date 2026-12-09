@@ -275,10 +275,10 @@ private struct SceneActions: View {
             .help("Hold hands with another character: the nearest hands meet between you")
             Spacer(minLength: 0)
         }
-        Toggle("Walk Between Keyframes", systemImage: "figure.walk", isOn: Binding(
+        Toggle("Walk Between Shots", systemImage: "figure.walk", isOn: Binding(
             get: { appModel.selectedCharacterWalks }, set: { appModel.selectedCharacterWalks = $0 }))
             .font(.callout)
-            .help("When this character moves from one keyframe's spot to the next, it walks there, facing the way it goes")
+            .help("When this character moves from one shot's spot to the next, it walks there, facing the way it goes")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -686,6 +686,7 @@ private struct PlacementCard: View {
 /// first turned, a brief hint that it does.
 private struct StageAngleReadout: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsAngle = false
     @State private var hideTask: Task<Void, Never>?
     @State private var showsHint = true
@@ -700,7 +701,7 @@ private struct StageAngleReadout: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
                     .glassBackgroundEffect(in: Capsule())
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
             } else if showsHint && !appModel.hasTurnedPoseStudio {
                 Label("Drag the stage to turn it", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
                     .font(.system(size: 17, weight: .medium, design: .rounded))

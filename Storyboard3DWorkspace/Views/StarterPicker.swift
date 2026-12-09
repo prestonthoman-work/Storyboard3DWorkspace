@@ -36,7 +36,7 @@ struct StarterPicker: View {
                                 Text(starter.name)
                                     .font(.headline)
                                 if starter.isAnimated {
-                                    Badge(text: "Animated", symbol: "play.fill")
+                                    Badge(text: "Ready to Play", symbol: "play.fill")
                                 }
                             }
                             Text(starter.subtitle)

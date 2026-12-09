@@ -139,6 +139,7 @@ private struct CustomizeButton: View {
 /// Take Photo opens the camera; while it's open, the same spot is the shutter.
 private struct WorkspaceOrnament: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var appModel = appModel
@@ -172,32 +173,40 @@ private struct WorkspaceOrnament: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .disabled(appModel.animator.timeline.keyframes.isEmpty)
-                .help("Frame a shot from where you stand and photograph it for the storyboard")
+                .help(appModel.animator.timeline.keyframes.isEmpty
+                      ? "Add a shot in the storyboard first, then photograph it here"
+                      : "Frame a shot from where you stand and photograph it for the storyboard")
             }
 
             HStack(spacing: 4) {
+                // The storyboard opens with the workspace; if it's been closed, this brings it back.
+                if !appModel.isTimelineWindowOpen {
+                    Button("Storyboard", systemImage: "rectangle.grid.2x2") {
+                        openWindow(id: TimelineWindow.windowID)
+                    }
+                    .help("Open the storyboard: your shots, Play, Add Shot and export")
+                }
                 Menu {
                     Toggle("Labels", systemImage: "tag", isOn: $appModel.showsObjectLabels)
                     Toggle("Eyelines", systemImage: "eye", isOn: $appModel.showsEyelines)
                     Toggle("Onion Skin", systemImage: "square.on.square.dashed", isOn: $appModel.showsOnionSkin)
-                    if appModel.isCustomizing {
-                        Section("Snapping") {
-                            Toggle("Snap Position", systemImage: "squareshape.split.3x3", isOn: $appModel.isSnappingOn)
-                            Toggle("Snap Rotation", systemImage: "angle", isOn: $appModel.isRotationSnappingOn)
-                        }
+                    Section("Snapping") {
+                        Toggle("Snap Position", systemImage: "squareshape.split.3x3", isOn: $appModel.isSnappingOn)
+                        Toggle("Snap Rotation", systemImage: "angle", isOn: $appModel.isRotationSnappingOn)
                     }
                 } label: {
                     Label("Show", systemImage: "eye")
                 }
                 .menuStyle(.button)
                 .labelStyle(.iconOnly)
-                .help("Guides in the room: name labels, eyelines and the 180° line, and the previous shot's ghost. None appear in photos.")
+                .help("Guides in the room: name labels, eyelines and the 180° line, and Onion Skin (a faint ghost of the previous shot). None appear in photos. Snapping is here too.")
             }
         }
         .buttonBorderShape(.circle)
         .padding(10)
         .glassBackgroundEffect(in: Capsule())
         .animation(.snappy, value: appModel.isTakingPhoto)
+        .animation(.snappy, value: appModel.isTimelineWindowOpen)
     }
 }
 

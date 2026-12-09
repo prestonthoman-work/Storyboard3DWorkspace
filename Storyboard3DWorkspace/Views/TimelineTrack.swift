@@ -174,7 +174,7 @@ struct TimelineTrack: View {
                 }
         )
         .accessibilityElement()
-        .accessibilityLabel("Shot \(appModel.shotCode(keyframe.id)), \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) seconds")
+        .accessibilityLabel("\(appModel.shotName(keyframe.id)), \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) seconds")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { appModel.selectKeyframe(keyframe) }
     }

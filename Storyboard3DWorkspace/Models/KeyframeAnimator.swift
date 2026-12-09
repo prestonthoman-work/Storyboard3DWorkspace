@@ -139,6 +139,14 @@ final class KeyframeAnimator {
         timeline.setNote(note, for: id)
     }
 
+    func setDialogue(_ dialogue: String, for id: Keyframe.ID) {
+        timeline.setDialogue(dialogue, for: id)
+    }
+
+    func setAction(_ action: String, for id: Keyframe.ID) {
+        timeline.setAction(action, for: id)
+    }
+
     func setShotType(_ shotType: ShotType?, for id: Keyframe.ID) {
         timeline.setShotType(shotType, for: id)
     }

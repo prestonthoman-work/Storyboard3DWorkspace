@@ -40,7 +40,7 @@ final class ExportController {
     var slideshowCrossfade: Bool = UserDefaults.standard.object(forKey: "slideshowCrossfade") as? Bool ?? true {
         didSet { UserDefaults.standard.set(slideshowCrossfade, forKey: "slideshowCrossfade") }
     }
-    /// Burn "SHOT 03 · WS · notes" into each slide, like a storyboard panel.
+    /// Burn "SCENE 1 · PANEL 3 · WIDE · notes" into each slide, like a storyboard panel.
     var slideshowCaptions: Bool = UserDefaults.standard.object(forKey: "slideshowCaptions") as? Bool ?? true {
         didSet { UserDefaults.standard.set(slideshowCaptions, forKey: "slideshowCaptions") }
     }
@@ -98,7 +98,7 @@ final class ExportController {
             else { return nil }
             if crops { image = Self.picture(of: image, format: photo.look.format) }
             guard captions else { return image }
-            return SlideCaption.burn(SlideCaption.caption(shot: labels[keyframe.id]?.code ?? "", shotType: keyframe.shotType,
+            return SlideCaption.burn(SlideCaption.caption(shot: labels[keyframe.id]?.title ?? "", shotType: keyframe.shotType,
                                                           note: keyframe.note, camera: photo.cameraDetails), into: image)
         }
         guard !slides.isEmpty else { return }
@@ -219,7 +219,8 @@ final class ExportController {
         let panels = keyframes.map { keyframe in
             let photo = photos.primaryPhoto(for: keyframe.id)
             return StoryboardSheetExporter.Panel(
-                label: labels[keyframe.id]?.code ?? "",
+                scene: labels[keyframe.id]?.scene ?? 1,
+                panel: labels[keyframe.id]?.panel ?? 1,
                 image: photo.flatMap { photo in
                     photos.image(for: photo).map { image in
                         guard crops, let cgImage = image.cgImage else { return image }
@@ -227,6 +228,8 @@ final class ExportController {
                     }
                 },
                 note: keyframe.note,
+                dialogue: keyframe.dialogue,
+                action: keyframe.action,
                 shotType: keyframe.shotType,
                 camera: photo?.cameraDetails
             )
@@ -250,11 +253,11 @@ final class ExportController {
 
     // MARK: Shot list
 
-    /// One row per keyframe for a shot list or schedule: shot number, time, shot type,
-    /// notes, the primary photo's camera settings and lighting, and who's in the shot.
+    /// One row per keyframe for a shot list or schedule: scene and panel number, time, framing,
+    /// dialogue, action, notes, the primary photo's camera settings and lighting, and who's in the shot.
     static func shotListCSV(keyframes: [Keyframe], photos: PhotoLibrary, objectNames: [ObjectID: String],
                             characterIDs: Set<ObjectID>) -> String {
-        let header = ["Scene", "Shot", "Time (s)", "Shot Type", "Notes", "Lens", "Aperture", "Frame", "Lighting",
+        let header = ["Scene", "Panel", "Time (s)", "Framing", "Dialogue", "Action / Posing", "Notes", "Lens", "Aperture", "Frame", "Lighting",
                       "Characters", "Objects", "Photo"]
         let timeline = KeyframeTimeline(keyframes: keyframes)
         let labels = timeline.labels
@@ -269,9 +272,11 @@ final class ExportController {
                     let title = sceneTitles[scene.scene] ?? ""
                     return title.isEmpty ? String(scene.scene) : "\(scene.scene) \(title)"
                 } ?? "",
-                label?.code ?? "",
+                label.map { String($0.panel) } ?? "",
                 keyframe.time.formatted(.number.precision(.fractionLength(1))),
                 keyframe.shotType?.name ?? "",
+                keyframe.dialogue.trimmingCharacters(in: .whitespacesAndNewlines),
+                keyframe.action.trimmingCharacters(in: .whitespacesAndNewlines),
                 keyframe.note.trimmingCharacters(in: .whitespacesAndNewlines),
                 photo?.lens.label ?? "",
                 photo?.look.depthOfField?.label ?? "",

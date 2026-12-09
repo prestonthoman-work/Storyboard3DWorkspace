@@ -105,7 +105,7 @@ struct ProjectsView: View {
             }
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: {
-            Text("Its scene, keyframes, and photos will be removed. This can't be undone.")
+            Text("Its set, shots, and photos will be removed. This can't be undone.")
         }
         .sheet(isPresented: $isChoosingStarter) {
             NavigationStack {

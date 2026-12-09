@@ -21,7 +21,6 @@ import UIKit
 final class WorkspaceScene {
     static let selectionIndicatorName = "SelectionIndicator"
     static let onionSkinName = "OnionSkin"
-    static let poseTargetName = "PoseTarget"
     static let moveGripName = "BaseMoveGrip"
     /// Wide enough to feel unlimited, while preventing objects from collapsing to nothing.
     static let scaleRange: ClosedRange<Float> = 0.02...50
@@ -60,13 +59,6 @@ final class WorkspaceScene {
     let onionRoot = Entity()
     /// What the ghosts currently show, so they're only rebuilt when it changes.
     var onionSkinKey: OnionSkinKey?
-    /// The outline of a pose to match. Like the onion skin, it shares the objects' space
-    /// and is stripped from every capture.
-    let poseTargetRoot = Entity()
-    /// Floats over the pose target's head, for its match readout.
-    let poseTargetLabelAnchor = Entity()
-    /// What the pose target currently shows, so it's only rebuilt when it changes.
-    var poseTargetKey: PoseTargetKey?
     /// Lines shown while an object snaps into line with another.
     private let guideAlongX = ModelEntity()
     private let guideAlongZ = ModelEntity()
@@ -154,8 +146,6 @@ final class WorkspaceScene {
         root.addChild(eyelinesRoot)
         onionRoot.name = Self.onionSkinName
         objectsContainer.addChild(onionRoot)
-        poseTargetRoot.name = Self.poseTargetName
-        objectsContainer.addChild(poseTargetRoot)
 
         // Snap previews: a faint line through both centers, and a faint outline where the
         // object will land if let go now.

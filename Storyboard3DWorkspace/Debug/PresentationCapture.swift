@@ -16,6 +16,8 @@
 //    -PCSpin deg           spin the base (turntable) to this angle (use 0–360: "-30" reads as a flag)
 //    -PCBaseOffset x,y,z   slide the floating base by this much (meters), as its move handle does
 //    -PCTimeline 0         close the storyboard window
+//    -PCTimelineFront 1    reopen the storyboard window straight ahead instead of beside the panel
+//    -PCTimelineReopen 1   reopen the storyboard window in its usual place, beside the panel
 //    -PCSelect name        select an object or character by name
 //    -PCPoseStudio 1       open the Pose Studio for the selected character
 //    -PCPhoto 1            open Take Photo (the viewfinder)
@@ -30,6 +32,14 @@
 //    -PCStop projects      stop on the projects screen (after making the demo), without opening it
 //    -PCViewer 1           open the full-screen storyboard viewer (Present)
 //    -PCSlideshow 1        export the slideshow MP4 (to tmp, the app's normal export location)
+//    -PCPerform trailer    after staging, wait for tmp/presentation-go.txt (so a screen recording can
+//                          start), then act out a short demo on a timer through the app's own actions:
+//                          spin the set by its rim, quick-pose Leo, play the scene, then the demo's
+//                          activity (add a shot, make Ava wave, lift the set, take the photo), then
+//                          the storyboard: scrub through it, write a line, and play it. Beat times go to tmp/presentation-beats.txt and
+//                          tmp/presentation-done.txt is written at the end.
+//    -PCDemoStep n         leave the demo's activity running instead of skipping it, done up to
+//                          step n (0: nothing yet, 1: shot added, 2: character posed)
 //
 //  When staging finishes it writes tmp/presentation-ready.txt, so a script knows when to
 //  take the Simulator screenshot.
@@ -59,6 +69,9 @@ enum PresentationCapture {
 
     static var tmp: URL { FileManager.default.temporaryDirectory }
     static var readyMarker: URL { tmp.appendingPathComponent("presentation-ready.txt") }
+    static var goMarker: URL { tmp.appendingPathComponent("presentation-go.txt") }
+    static var doneMarker: URL { tmp.appendingPathComponent("presentation-done.txt") }
+    static var beatsLog: URL { tmp.appendingPathComponent("presentation-beats.txt") }
     static var rendersFolder: URL { tmp.appendingPathComponent("presentation-renders", isDirectory: true) }
     static var projectsFolder: URL {
         URL.cachesDirectory.appendingPathComponent("PresentationCaptureProjects", isDirectory: true)
@@ -73,10 +86,6 @@ enum PresentationCapture {
         ("elevated", [0.0, 0.30, 0.32], [-0.03, 0.0, 0.05], .standard),
         ("two-shot", [-0.20, 0.10, 0.30], [-0.065, 0.037, 0.07], .normal),
     ]
-
-    /// The camera for the photo the driver gives shot 4 (the shot the demo leaves for the
-    /// viewer), so the storyboard and slideshow are complete.
-    static let shot4Angle = StarterScene.PhotoAngle(eye: [-0.07, 0.055, 0.30], target: [0.035, 0.028, 0.065], lens: .normal)
 
     static func log(_ message: String) {
         print("[PresentationCapture] \(message)")
@@ -108,7 +117,10 @@ private struct PresentationCaptureDriver: ViewModifier {
     }
 
     private func run() async {
-        try? FileManager.default.removeItem(at: PresentationCapture.readyMarker)
+        for marker in [PresentationCapture.readyMarker, PresentationCapture.goMarker,
+                       PresentationCapture.doneMarker, PresentationCapture.beatsLog] {
+            try? FileManager.default.removeItem(at: marker)
+        }
         // A separate project folder: the device's real projects are never touched.
         ProjectStore.storageOverride = PresentationCapture.projectsFolder
         try? FileManager.default.createDirectory(at: PresentationCapture.projectsFolder, withIntermediateDirectories: true)
@@ -124,9 +136,11 @@ private struct PresentationCaptureDriver: ViewModifier {
             return PresentationCapture.log("Ready (projects)")
         }
 
-        // A fresh copy of The Walk Home each time, past its guided intro.
+        // A fresh copy of The Walk Home each time, past its guided intro (and its activity,
+        // unless -PCDemoStep asks to show it).
         guard await appModel.openDemo(fresh: true) else { return PresentationCapture.log("Couldn't open the demo") }
-        appModel.setDemoStage(.finished)
+        let demoStep = defaults.string(forKey: "PCDemoStep").flatMap { Int($0) }
+        appModel.setDemoStage(demoStep == nil ? .finished : .activity)
 
         appModel.immersiveSpaceState = .inTransition
         switch await openImmersiveSpace(id: appModel.immersiveSpaceID) {
@@ -140,22 +154,14 @@ private struct PresentationCaptureDriver: ViewModifier {
         appModel.confirmBase()
         try? await Task.sleep(for: .seconds(1))
 
-        // The ready-made photos for shots 1–3.
+        // The ready-made photos for all four shots.
         await appModel.prepareDemoPhotos()
         await waitUntil(90) { !appModel.isPreparingDemoPhotos }
 
-        let keyframes = appModel.animator.timeline.keyframes
-        // Shot 4: Leo kneels to catch Ava. The demo asks the viewer for this pose; choose the
-        // same Crouch quick pose the panel offers, then photograph it like the others.
-        if keyframes.count > 3, let leo = appModel.characters.first(where: { $0.name == "Leo" }) {
-            appModel.selectKeyframe(keyframes[3])
-            try? await Task.sleep(for: .milliseconds(400))
-            appModel.selectObject(leo.id)
-            appModel.applyPreset(.crouching)
-            appModel.finishSceneEdit()
-            appModel.selectObject(nil)
-            try? await Task.sleep(for: .milliseconds(400))
-            await photograph(keyframeIndex: 3, angle: PresentationCapture.shot4Angle)
+        if let demoStep {
+            if let last = appModel.animator.timeline.keyframes.last { appModel.selectKeyframe(last) }
+            if demoStep >= 1 { appModel.demoAddShot() }
+            if demoStep >= 2 { appModel.demoPoseCharacter(); appModel.selectObject(nil) }
         }
 
         if defaults.bool(forKey: "PCSlideshow") {
@@ -229,6 +235,15 @@ private struct PresentationCaptureDriver: ViewModifier {
             try? await Task.sleep(for: .seconds(1))
             PresentationCapture.log("Storyboard window open after closing: \(appModel.isTimelineWindowOpen)")
         }
+        if defaults.bool(forKey: "PCTimelineFront") || defaults.bool(forKey: "PCTimelineReopen") {
+            // Reopen the storyboard so it takes its placement fresh (visionOS otherwise puts it
+            // back wherever it was last): beside the panel, or straight ahead with the flag.
+            await waitUntil(10) { appModel.isTimelineWindowOpen }
+            dismissWindow(id: TimelineWindow.windowID)
+            try? await Task.sleep(for: .seconds(1))
+            openWindow(id: TimelineWindow.windowID)
+            try? await Task.sleep(for: .seconds(1))
+        }
         // visionOS restores windows from the last launch; close any this capture didn't ask for.
         if !defaults.bool(forKey: "PCViewer") { dismissWindow(id: StoryboardViewer.windowID) }
         if !defaults.bool(forKey: "PCPoseStudio") { dismissWindow(id: PoseStudioView.windowID) }
@@ -243,33 +258,157 @@ private struct PresentationCaptureDriver: ViewModifier {
         try? await Task.sleep(for: .seconds(3))
         try? "ready".write(to: PresentationCapture.readyMarker, atomically: true, encoding: .utf8)
         PresentationCapture.log("Ready")
+
+        if defaults.string(forKey: "PCPerform") == "trailer" {
+            await waitUntil(60) { FileManager.default.fileExists(atPath: PresentationCapture.goMarker.path) }
+            await performTrailer()
+            try? "done".write(to: PresentationCapture.doneMarker, atomically: true, encoding: .utf8)
+            PresentationCapture.log("Performance done")
+        }
     }
 
-    /// Gives a shot a photo the way the demo gives shots 1–3 theirs: the app's photo renderer,
-    /// from a fixed camera in the base's space, at the shot's poses.
-    private func photograph(keyframeIndex: Int, angle: StarterScene.PhotoAngle) async {
-        let timeline = appModel.animator.timeline
-        guard timeline.keyframes.indices.contains(keyframeIndex), let background = appModel.background else { return }
-        let keyframe = timeline.keyframes[keyframeIndex]
-        guard appModel.photos.primaryPhoto(for: keyframe.id) == nil else { return }
-        let workspace = appModel.workspace
-        let snapshot = workspace.snapshot(at: keyframe.poses, characterPoses: keyframe.characterPoses,
-                                          keyframedObjects: timeline.keyframedObjectIDs,
-                                          holds: timeline.heldProps(at: keyframe.time))
-        let camera = workspace.baseCamera(eye: angle.eye, target: angle.target, lens: angle.lens)
-        do {
-            let image = try await CompositionRenderer().render(
-                snapshot: snapshot, backdrop: workspace.backdrop, backdropPose: nil, background: background.image,
-                camera: camera, lighting: appModel.captureLighting, look: appModel.captureLook)
-            if let photo = appModel.photos.add(image, lens: angle.lens, keyframe: keyframe.id, camera: camera,
-                                               lighting: appModel.captureLighting, look: appModel.captureLook) {
-                appModel.photos.setPrimary(photo)
-                appModel.exports.invalidate()
-                appModel.documentChanged()
-            }
-        } catch {
-            PresentationCapture.log("Shot \(keyframeIndex + 1) photo failed: \(error.localizedDescription)")
+    /// Acts out a short demo through the app's own actions, for a screen recording. Each
+    /// call is what a pinch or a button does (the rim drag, a quick pose, the activity's
+    /// buttons, the shutter); the Simulator just can't show the hands doing them.
+    private func performTrailer() async {
+        let start = Date.now
+        var beats: [String] = []
+        func beat(_ name: String) {
+            beats.append(String(format: "%.2f %@", Date.now.timeIntervalSince(start), name))
+            try? beats.joined(separator: "\n").write(to: PresentationCapture.beatsLog, atomically: true, encoding: .utf8)
+            PresentationCapture.log("Beat \(name)")
         }
+        func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        let workspace = appModel.workspace
+
+        beat("start")
+        await pause(1.5)
+
+        // Spin the set by its rim: one full turn, a pinch-drag all the way round, so it ends
+        // facing front again.
+        beat("spin")
+        let center = workspace.baseAnchor.position(relativeTo: nil)
+        let radius = workspace.baseRadius
+        for step in 0...90 {
+            let t = Float(step) / 90
+            let angle = -(t * t * (3 - 2 * t)) * 2 * .pi
+            appModel.dragTurntable(to: center + SIMD3(radius * cos(angle), 0, -radius * sin(angle)))
+            await pause(0.04)
+        }
+        appModel.endTurntableDrag()
+        await pause(1.6)
+
+        // Quick poses on Leo, then back to his arms-crossed pose in the first shot.
+        beat("pose")
+        if let leo = appModel.characters.first(where: { $0.name == "Leo" }) {
+            appModel.selectObject(leo.id)
+            await pause(0.9)
+            for preset in [PosePreset.waving, .pointing, .crouching, .armsCrossed] {
+                appModel.applyPreset(preset)
+                appModel.finishSceneEdit()
+                await pause(preset == .armsCrossed ? 0.4 : 1.1)
+            }
+            appModel.selectObject(nil)
+        }
+        await pause(1.0)
+
+        // The demo itself: the scene plays, then the activity.
+        appModel.setDemoStage(.intro)
+        beat("play")
+        appModel.playDemoIntro()
+        await waitUntil(30) { appModel.demoStage == .activity }
+        beat("activity")
+        await pause(1.8)
+
+        beat("addShot")
+        appModel.demoAddShot()
+        await pause(2.2)
+
+        beat("wave")
+        appModel.demoPoseCharacter()
+        appModel.selectObject(nil)
+        await pause(2.2)
+
+        // Lift the set a little toward eye level by its move handle, so the photo frames it.
+        beat("lift")
+        let from = workspace.baseAnchor.position(relativeTo: nil)
+        let by = SIMD3<Float>(0, 0.07, 0.05)
+        for step in 0...25 {
+            let t = Float(step) / 25
+            appModel.dragBase(to: from + by * (t * t * (3 - 2 * t)))
+            await pause(0.04)
+        }
+        appModel.endBaseDrag()
+        await pause(0.6)
+
+        beat("camera")
+        appModel.demoTakePhoto()
+        await pause(2.4)
+        beat("shutter")
+        appModel.takePhotoForSelectedKeyframe()
+        await waitUntil(30) { appModel.demoStage == .finished }
+        beat("photoLanded")
+        await pause(0.5)
+        appModel.finishTakingPhoto()
+        // Slide the set down and back, so it sits under the storyboard that comes up next.
+        let raised = workspace.baseAnchor.position(relativeTo: nil)
+        let down = SIMD3<Float>(0, -0.17, -0.12)
+        for step in 0...20 {
+            let t = Float(step) / 20
+            appModel.dragBase(to: raised + down * (t * t * (3 - 2 * t)))
+            await pause(0.03)
+        }
+        appModel.endBaseDrag()
+
+        // The demo opens its finished film (a slideshow of the photos) 1.6 s after the photo;
+        // close it, and bring the storyboard up straight ahead instead.
+        let request = appModel.finishedFilmRequest
+        await waitUntil(5) { appModel.finishedFilmRequest != request }
+        await pause(0.3)
+        dismissWindow(id: StoryboardViewer.windowID)
+        UserDefaults.standard.set(true, forKey: "PCTimelineFront")
+        dismissWindow(id: TimelineWindow.windowID)
+        await pause(1.0)
+        beat("board")
+        openWindow(id: TimelineWindow.windowID)
+        await pause(0.5)
+        UserDefaults.standard.removeObject(forKey: "PCTimelineFront")
+        await pause(1.5)
+
+        // Drag the storyboard's playhead through the scene: the set moves with it, and each
+        // panel lights up as the playhead clicks onto it.
+        let timeline = appModel.animator.timeline
+        beat("scrub")
+        let steps = 110
+        for step in 0...steps {
+            let t = Double(step) / Double(steps)
+            appModel.scrubTimeline(to: timeline.duration * (t * t * (3 - 2 * t)))
+            await pause(0.03)
+        }
+        await pause(0.8)
+
+        // The new panel: write its next line of dialogue.
+        if let last = timeline.keyframes.last {
+            appModel.selectKeyframe(last)
+            await pause(1.0)
+            beat("type")
+            let base = last.dialogue
+            let line = "\nLEO: See you tomorrow, kiddo."
+            for count in 1...line.count {
+                appModel.setDialogue(base + line.prefix(count), forKeyframe: last.id)
+                await pause(0.045)
+            }
+            await pause(0.8)
+        }
+
+        // Play the storyboard from the top: the set acts it out.
+        beat("play2")
+        appModel.scrubTimeline(to: 0)
+        await pause(0.3)
+        appModel.animator.play()
+        await waitUntil(20) { !appModel.animator.isPlaying }
+        await pause(1.2)
+        beat("end")
     }
 
     /// Renders the selected shot from each fixed camera with the app's photo renderer. The

@@ -210,7 +210,7 @@ struct ObjectsPanel: View {
                 Task { await appModel.replaceSelectedObject() }
             }
             .disabled(!appModel.canGenerateObject || appModel.isProtected(object.id))
-            .help("Type a description above, then replace this object with it. It keeps its place and keyframes.")
+            .help("Type a description above, then replace this object with it. It keeps its place in every shot.")
             Spacer(minLength: 0)
             ObjectLockButton(id: object.id, showsTitle: true)
             Button("Delete", systemImage: "trash", role: .destructive) {
@@ -364,7 +364,7 @@ private struct HoldControls: View {
                 } label: {
                     Label("Put in Hand", systemImage: "hand.raised")
                 }
-                .help("A character holds it: it follows the hand through every pose and keyframe. Pinch and drag it to adjust the grip.")
+                .help("A character holds it: it follows the hand through every pose and shot. Pinch and drag it to adjust the grip.")
                 Spacer(minLength: 0)
             }
         }
