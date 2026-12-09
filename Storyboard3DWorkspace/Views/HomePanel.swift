@@ -378,7 +378,7 @@ struct ShotTypeMenu: View {
 
 // MARK: - Characters
 
-/// The characters in the scene, each a tap away from the Pose Studio.
+/// The characters in the scene. Tapping one opens its quick poses and the way into the Pose Studio.
 private struct CharactersCard: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.openWindow) private var openWindow
@@ -401,7 +401,7 @@ private struct CharactersCard: View {
                         row(for: character)
                     }
                 }
-                Text("Pinch a character in the set to move it. Pose opens it large, to pose with your hands.")
+                Text("Tap a name for quick poses, or Pose to open it large and pose it with your hands. Pinch a character in the set to move it.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -448,21 +448,23 @@ private struct CharactersCard: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-            Button {
-                appModel.selectObject(character.id)
-                openWindow(id: PoseStudioView.windowID)
-            } label: {
-                Label("Pose", systemImage: "figure.walk.motion")
-            }
-            .buttonStyle(.borderedProminent)
-            .help("Pose \(character.name) in the Pose Studio")
-
             ObjectLockButton(id: character.id)
         }
-            // Quick poses for the selected character.
+            // Quick poses for the selected character, and the Pose Studio for the details.
             if isSelected {
-                QuickPoseRow(characterID: character.id)
-                    .transition(.opacity)
+                VStack(spacing: 8) {
+                    QuickPoseRow(characterID: character.id)
+                    Button {
+                        appModel.selectObject(character.id)
+                        openWindow(id: PoseStudioView.windowID)
+                    } label: {
+                        Label("Pose", systemImage: "figure.walk.motion")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("Pose \(character.name) in the Pose Studio")
+                }
+                .transition(.opacity)
             }
         }
         .padding(8)

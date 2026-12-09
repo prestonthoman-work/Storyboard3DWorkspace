@@ -71,10 +71,6 @@ struct WorkspacePanel: View {
         .onChange(of: appModel.isBaseReady && appModel.immersiveSpaceState == .open, initial: true) { _, isReady in
             if isReady { appModel.demoSetIsReady() }
         }
-        // The demo's finished storyboard is presented on its own.
-        .onChange(of: appModel.finishedFilmRequest) {
-            openWindow(id: StoryboardViewer.windowID)
-        }
         .onDisappear {
             dismissWindow(id: TimelineWindow.windowID)
             dismissWindow(id: PoseStudioView.windowID)

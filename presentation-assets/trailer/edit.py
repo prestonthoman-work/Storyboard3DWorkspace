@@ -16,15 +16,15 @@ W, H, FPS = 1920, 1080, 30
 
 # (raw start, raw end, speed, crop x, y, w, h) in the 3840 x 2160 recording.
 SEGMENTS = [
-    (3.7, 8.7, 1.5, 480, 540, 2880, 1620),      # full turn of the set by its rim
-    (9.6, 13.2, 1.3, 1450, 1000, 1600, 900),    # quick poses on Leo
-    (20.22, 23.02, 1.0, 1360, 690, 1120, 630),    # the activity card: Add Shot, Panel 5 checks off
-    (23.02, 26.72, 1.0, 720, 680, 2464, 1386),    # tap Ava, she waves, step 2 checks off
-    (27.28, 35.28, 1.65, 480, 270, 2880, 1620),   # lift, camera, countdown, shutter
-    (35.6, 37.3, 1.0, 1280, 650, 1280, 720),    # all three checked; What's next: Customize / Pose
-    (38.43, 43.78, 1.5, 480, 360, 2880, 1620),    # storyboard comes up; scrub through it
-    (44.68, 47.68, 1.2, 1015, 700, 1600, 900),    # write the new panel's line
-    (47.6, 53.6, 1.0, 480, 360, 2880, 1620),    # play the storyboard: the set acts it out
+    (3.78, 8.78, 1.5, 480, 540, 2880, 1620),      # full turn of the set by its rim
+    (9.78, 13.38, 1.3, 1450, 1000, 1600, 900),    # quick poses on Leo
+    (20.59, 23.39, 1.0, 1360, 690, 1120, 630),    # the activity card: Add Shot, Panel 5 checks off
+    (23.39, 27.09, 1.0, 720, 680, 2464, 1386),    # tap Ava, she waves, step 2 checks off
+    (27.62, 35.62, 1.65, 480, 270, 2880, 1620),   # lift, camera, countdown, shutter
+    (35.7, 37.4, 1.0, 1280, 650, 1280, 720),      # all three checked; What's next: Customize / Pose
+    (39.39, 44.74, 1.5, 480, 360, 2880, 1620),    # storyboard comes up; scrub through it
+    (45.75, 48.75, 1.2, 1015, 700, 1600, 900),    # write the new panel's line
+    (48.67, 54.67, 1.0, 480, 360, 2880, 1620),    # play the storyboard: the set acts it out
 ]
 END_CARD = 0
 

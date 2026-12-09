@@ -362,6 +362,7 @@ private struct PresentationCaptureDriver: ViewModifier {
         appModel.takePhotoForSelectedKeyframe()
         await waitUntil(30) { appModel.demoStage == .finished }
         beat("photoLanded")
+        let landed = Date.now
         await pause(0.5)
         appModel.finishTakingPhoto()
         // Slide the set down and back, so it sits under the storyboard that comes up next.
@@ -374,12 +375,8 @@ private struct PresentationCaptureDriver: ViewModifier {
         }
         appModel.endBaseDrag()
 
-        // The demo opens its finished film (a slideshow of the photos) 1.6 s after the photo;
-        // close it, and bring the storyboard up straight ahead instead.
-        let request = appModel.finishedFilmRequest
-        await waitUntil(5) { appModel.finishedFilmRequest != request }
-        await pause(0.3)
-        dismissWindow(id: StoryboardViewer.windowID)
+        // A moment on the finished card, then bring the storyboard up straight ahead.
+        await pause(max(0, 2.6 - Date.now.timeIntervalSince(landed)))
         UserDefaults.standard.set(true, forKey: "PCTimelineFront")
         dismissWindow(id: TimelineWindow.windowID)
         await pause(1.0)

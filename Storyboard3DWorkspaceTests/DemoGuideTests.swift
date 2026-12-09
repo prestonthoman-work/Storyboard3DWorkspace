@@ -351,13 +351,10 @@ extension SharedStateTests {
             app.demoPhotoTaken()
             #expect(app.demoStage == .finished)
             #expect(app.demoStep == nil)
-            try await Task.sleep(for: .seconds(1.8))
-            #expect(app.finishedFilmRequest == 1)
 
-            // A retake later doesn't present it again.
+            // A retake later leaves it finished.
             app.demoPhotoTaken()
-            try await Task.sleep(for: .seconds(1.8))
-            #expect(app.finishedFilmRequest == 1)
+            #expect(app.demoStage == .finished)
             #expect(!app.isDemoYourShot(shot.id))
         }
 

@@ -2397,8 +2397,6 @@ class AppModel {
     @ObservationIgnored var demoIntroTask: Task<Void, Never>?
     /// Rendering the demo's ready-made photos.
     var isPreparingDemoPhotos = false
-    /// Changes when the finished storyboard should be presented, so the panel can open it.
-    var finishedFilmRequest = 0
 
     /// The last photo filed onto a shot, so its storyboard panel can pop.
     struct PhotoLanding: Equatable {

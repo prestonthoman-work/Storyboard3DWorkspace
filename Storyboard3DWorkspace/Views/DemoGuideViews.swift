@@ -78,7 +78,7 @@ struct DemoTaskCard: View {
                     }
                 }
                 nextStep(title: "Pose", systemImage: "figure.walk.motion",
-                         detail: "Pose \(activity.character) by hand in the Pose Studio. It's also the Pose button next to each character below.") {
+                         detail: "Pose \(activity.character) by hand in the Pose Studio. It's also under each character below: tap a name, then Pose.") {
                     if let id = appModel.demoCharacterID { appModel.selectObject(id) }
                     openWindow(id: PoseStudioView.windowID)
                 }

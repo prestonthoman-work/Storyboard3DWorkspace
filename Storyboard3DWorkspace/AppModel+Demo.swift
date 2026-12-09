@@ -4,7 +4,7 @@
 //
 //  The prepared demo's guided moments: the shots play once when the set is placed, then a
 //  short activity (add a shot of your own, make a character wave in it with one tap, and take
-//  its photo), and once that photo is in, the finished storyboard is presented. None of it
+//  its photo), and once that photo is in, the demo is finished. None of it
 //  changes how the full tools work.
 //
 
@@ -276,8 +276,8 @@ extension AppModel {
     // MARK: Finish
 
     /// After a photo is filed: once the viewer's new shot has its photo (and the demo's own
-    /// shots have theirs), the demo is finished and the storyboard is presented, after a
-    /// moment for the photo to land.
+    /// shots have theirs), the demo is finished. The slideshow isn't opened for them: it's
+    /// Present Full Screen in the storyboard's More menu.
     func demoPhotoTaken() {
         guard demoStage == .activity, let shot = demoNewShot, photos.primaryPhoto(for: shot.id) != nil else { return }
         let ownStillMissing = demoShotIDs.contains { id in
@@ -285,12 +285,5 @@ extension AppModel {
         }
         guard !ownStillMissing else { return }
         setDemoStage(.finished)
-        let projectID = currentProject?.id
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.6))
-            // Not if the viewer has left, or started over, in the meantime.
-            guard let self, self.currentProject?.id == projectID, self.demoStage == .finished else { return }
-            self.finishedFilmRequest += 1
-        }
     }
 }
