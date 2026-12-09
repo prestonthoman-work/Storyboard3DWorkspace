@@ -337,6 +337,20 @@ struct CharacterPose: Codable, Equatable {
         return true
     }
 
+    /// One hand is up, the way a wave reads: an arm lifted out to the side with the forearm
+    /// raised (or held straight up overhead). Close enough for a hand-made pose to count.
+    var hasHandRaised: Bool {
+        [(Joint.leftShoulder, Joint.leftElbow), (.rightShoulder, .rightElbow)].contains { shoulder, elbow in
+            let arm = self[shoulder], forearm = self[elbow]
+            return (arm.side >= 60 && (forearm.bend >= 40 || arm.side >= 140)) || arm.bend >= 150
+        }
+    }
+
+    /// Reads as `preset`: an exact match, or for a wave, any pose with a hand raised.
+    func looksLike(_ preset: PosePreset) -> Bool {
+        preset == .waving ? matches(preset.pose) || hasHandRaised : matches(preset.pose)
+    }
+
     static func matches(_ a: [ObjectID: CharacterPose], _ b: [ObjectID: CharacterPose]) -> Bool {
         guard Set(a.keys) == Set(b.keys) else { return false }
         return a.allSatisfy { id, pose in b[id].map { pose.matches($0) } ?? false }

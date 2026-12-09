@@ -46,7 +46,8 @@ extension SharedStateTests {
             let keyframes = app.animator.timeline.keyframes
             #expect(keyframes.count == StarterScene.walkHome.shots.count)
             #expect(keyframes.allSatisfy { !$0.note.isEmpty && $0.shotType != nil })
-            #expect(app.animator.selectedKeyframeID == keyframes.first?.id)
+            // It rests on the last panel, which the viewer's own panel will follow.
+            #expect(app.animator.selectedKeyframeID == keyframes.last?.id)
 
             let leo = try id(named: "Leo", in: app)
             let ava = try id(named: "Ava", in: app)

@@ -337,7 +337,11 @@ class AppModel {
     @discardableResult
     func openDemo(fresh: Bool = false) async -> Bool {
         if let existing = demoProject {
-            if !fresh { return await openProject(existing) }
+            if !fresh {
+                guard await openProject(existing) else { return false }
+                await prepareDemoOnOpen()
+                return true
+            }
             if currentProject?.id == existing.id {
                 guard saveNow() else { return false }
             }
@@ -349,6 +353,7 @@ class AppModel {
         UserDefaults.standard.set(id.uuidString, forKey: Self.demoProjectKey)
         UserDefaults.standard.set(animator.timeline.keyframes.map(\.id.uuidString), forKey: Self.demoShotsKey(id))
         refreshDemoStage()
+        await prepareDemoOnOpen()
         return true
     }
 
@@ -510,7 +515,6 @@ class AppModel {
         redoStack.removeAll()
         selectedLibraryPhotoID = nil
         objectNote = nil
-        baseNote = nil
         backdropFileID = nil
         missingPhotos = []
         projectNotice = nil
@@ -561,13 +565,6 @@ class AppModel {
         tableAnchoring.stop()
     }
 
-    /// Moves the base onto the detected table closest to where the viewer is standing.
-    func findTable() {
-        tableAnchoring.findTable()
-    }
-
-    var canFindTable: Bool { tableAnchoring.canFindTable }
-
     // MARK: Base
 
     enum BaseOrigin: Equatable {
@@ -613,44 +610,13 @@ class AppModel {
         // bigger base still fits on the table.
         tableAnchoring.reseat()
     }
-    var basePrompt = ""
-    private(set) var isGeneratingBase = false
-    private(set) var baseNote: String?
-    private(set) var baseError: String?
-
-    var canGenerateBase: Bool {
-        !isSceneLocked && !isGeneratingBase && !basePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     func applyBaseTemplate(_ template: BaseTemplate) {
         guard !isSceneLocked else { return }
         checkpoint()
         workspace.setBase(BaseTemplateBuilder.make(template), size: baseMeters)
         base = BaseSummary(name: template.name, origin: .template(template))
         baseRecipe = .baseTemplate(template.rawValue)
-        baseNote = nil
-        baseError = nil
         documentChanged()
-    }
-
-    func generateBase() async {
-        guard canGenerateBase else { return }
-        let prompt = basePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        isGeneratingBase = true
-        baseError = nil
-        defer { isGeneratingBase = false }
-
-        do {
-            let model = try await generationService.generateBase(prompt: prompt)
-            checkpoint()
-            workspace.setBase(model.entity, size: baseMeters)
-            base = BaseSummary(name: model.displayName, origin: .generated(model.source))
-            baseRecipe = model.recipe
-            baseNote = model.note
-            documentChanged()
-        } catch {
-            baseError = error.localizedDescription
-        }
     }
 
     // MARK: Objects
@@ -2002,11 +1968,15 @@ class AppModel {
     }
 
     func addKeyframe() {
+        // The demo's new shot always follows its last panel, whichever one is showing.
+        if demoStage == .intro, demoNewShot == nil { demoSkipIntroForNewShot() }
+        if demoStep == .addShot, let last = animator.timeline.keyframes.last, animator.selectedKeyframeID != last.id {
+            selectKeyframe(last)
+        }
         // Finish saving edits into the current keyframe before starting a new one.
         checkpoint()
         keyframeNotice = nil
         animator.addKeyframe()
-        fillDemoShotIfNew(animator.selectedKeyframeID)
         SoundEffects.play(.tick, on: workspace.baseAnchor, gain: -12, pitchVariation: 0)
         focusedKeyframePhotoID = nil
         exports.invalidate()

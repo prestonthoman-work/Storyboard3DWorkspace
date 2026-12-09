@@ -227,20 +227,15 @@ enum StarterScene: String, CaseIterable, Identifiable {
         let pose: PosePreset
         /// The step in plain words, like "Make Ava wave goodbye."
         let instruction: String
-        /// The new shot's storyboard boxes, filled in when it's added, so the viewer sees
-        /// their panel read like the others.
-        let dialogue: String
-        let action: String
-        let note: String
+        /// How to spot the character in the set, like "the small orange figure beside Leo".
+        let lookFor: String
     }
 
     var demoActivity: DemoActivity? {
         switch self {
         case .walkHome:
             DemoActivity(character: "Ava", pose: .waving, instruction: "Make Ava wave goodbye.",
-                         dialogue: "AVA: Bye, everyone!",
-                         action: "Ava waves goodbye while Leo is still crouched beside her.",
-                         note: "The last panel: hold on the wave, then cut to black.")
+                         lookFor: "the small orange figure beside Leo")
         default:
             nil
         }

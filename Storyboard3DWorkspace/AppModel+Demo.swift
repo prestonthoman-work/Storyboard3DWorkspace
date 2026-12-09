@@ -31,14 +31,17 @@ extension AppModel {
         }
         demoStage = UserDefaults.standard.string(forKey: Self.demoStageKey(id)).map(DemoStage.init(stored:)) ?? .intro
         let key = Self.demoShotsKey(id)
-        if let saved = UserDefaults.standard.stringArray(forKey: key) {
-            demoShotIDs = saved.compactMap(UUID.init(uuidString:))
+        let keyframes = animator.timeline.keyframes
+        let saved = (UserDefaults.standard.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:))
+        if saved.contains(where: { animator.timeline.keyframe($0) != nil }) {
+            demoShotIDs = saved
         } else {
-            // A demo made before its shots were remembered: its shots are the ones it has now,
-            // as long as there are still exactly as many as it came with.
-            let keyframes = animator.timeline.keyframes
-            demoShotIDs = keyframes.count == StarterScene.walkHome.shots.count ? keyframes.map(\.id) : []
-            UserDefaults.standard.set(demoShotIDs.map(\.uuidString), forKey: key)
+            // Not remembered, or remembered as nothing (older demos could save an empty list,
+            // after which no new shot ever counted): the demo's own shots are its first ones,
+            // as many as it came with. Anything after them is the viewer's.
+            let count = StarterScene.walkHome.shots.count
+            demoShotIDs = keyframes.count >= count ? keyframes.prefix(count).map(\.id) : keyframes.map(\.id)
+            if !demoShotIDs.isEmpty { UserDefaults.standard.set(demoShotIDs.map(\.uuidString), forKey: key) }
         }
     }
 
@@ -53,6 +56,17 @@ extension AppModel {
     func demoShot(at index: Int) -> Keyframe? {
         guard demoShotIDs.indices.contains(index) else { return nil }
         return animator.timeline.keyframe(demoShotIDs[index])
+    }
+
+    /// Gets the demo ready before the viewer steps in: the shots it comes with already have
+    /// their photos, and it rests on the last panel, which the viewer's new panel follows.
+    func prepareDemoOnOpen() async {
+        guard demoStage != nil else { return }
+        await loadDefaultBackgroundIfNeeded()
+        await prepareDemoPhotos()
+        if demoStage != .finished, let last = animator.timeline.keyframes.last, animator.selectedKeyframeID != last.id {
+            selectKeyframe(last)
+        }
     }
 
     // MARK: The activity
@@ -87,20 +101,35 @@ extension AppModel {
     /// finished, and in every other project. Worked out from the storyboard itself, so
     /// deleting the new shot simply goes back to the first step.
     var demoStep: DemoStep? {
-        guard demoStage == .activity, !demoShotIDs.isEmpty, demoActivity != nil else { return nil }
+        // While the scene first plays too, so nothing done meanwhile goes unnoticed.
+        guard demoStage == .activity || demoStage == .intro, !demoShotIDs.isEmpty, demoActivity != nil else { return nil }
         guard let shot = demoNewShot else { return .addShot }
         return isDemoCharacterPosed(in: shot) ? .photo : .pose
     }
 
-    /// The character has the activity's pose in this shot: live in the set while the shot
-    /// is showing (so the step checks off the moment it's posed), else as saved.
+    /// The character has the activity's pose in this shot (for a wave, any pose with a hand up,
+    /// so posing by hand in the Pose Studio counts too): live in the set while the shot is
+    /// showing (so the step checks off the moment it's posed), else as saved.
     func isDemoCharacterPosed(in shot: Keyframe) -> Bool {
         guard let activity = demoActivity, let id = demoCharacterID else { return false }
         if animator.selectedKeyframeID == shot.id, !animator.isPlaying, let object = workspace.object(withID: id) {
             _ = poseEditor.revision
-            if let pose = poseEditor.pose(of: object) { return pose.matches(activity.pose.pose) }
+            if let pose = poseEditor.pose(of: object) { return pose.looksLike(activity.pose) }
         }
-        return shot.characterPoses[id]?.matches(activity.pose.pose) ?? false
+        return shot.characterPoses[id]?.looksLike(activity.pose) ?? false
+    }
+
+    /// The panel number the viewer's shot has, or will have once it's added: right after the
+    /// last panel.
+    var demoNewPanelNumber: Int {
+        if let shot = demoNewShot, let label = animator.timeline.label(of: shot.id) { return label.panel }
+        let keyframes = animator.timeline.keyframes
+        return keyframes.last.flatMap { animator.timeline.label(of: $0.id)?.panel }.map { $0 + 1 } ?? keyframes.count + 1
+    }
+
+    /// Step 2's first part: the character is picked, so its quick poses are showing.
+    var isDemoCharacterSelected: Bool {
+        demoCharacterID != nil && selectedObjectID == demoCharacterID
     }
 
     /// The storyboard marks this shot as the viewer's until the demo is finished.
@@ -108,26 +137,23 @@ extension AppModel {
         demoStage == .activity && demoNewShot?.id == id
     }
 
+    /// Adding a shot before the scene has finished playing: skip the rest of the opening and
+    /// go straight to the activity, so the shot counts as step 1 right away.
+    func demoSkipIntroForNewShot() {
+        guard demoStage == .intro else { return }
+        demoIntroTask?.cancel()
+        demoIntroTask = nil
+        animator.pause()
+        setDemoStage(.activity)
+        Task { await prepareDemoPhotos() }
+    }
+
     /// Step 1: a new shot after the last one, holding the final moment, so it reads as what
-    /// happens next.
+    /// happens next (`addKeyframe` puts it there during this step).
     func demoAddShot() {
         guard demoStep == .addShot else { return }
         finishTakingPhoto()
-        if let last = animator.timeline.keyframes.last, animator.selectedKeyframeID != last.id {
-            selectKeyframe(last)
-        }
         addKeyframe()
-    }
-
-    /// Fills in the viewer's new shot's storyboard boxes, once, right after it's added.
-    func fillDemoShotIfNew(_ id: Keyframe.ID?) {
-        guard let id, let activity = demoActivity, demoStage == .activity, demoNewShot?.id == id,
-              let shot = animator.timeline.keyframe(id),
-              shot.dialogue.isEmpty, shot.action.isEmpty, shot.note.isEmpty else { return }
-        animator.setShotType(.medium, for: id)
-        animator.setDialogue(activity.dialogue, for: id)
-        animator.setAction(activity.action, for: id)
-        animator.setNote(activity.note, for: id)
     }
 
     /// Step 2: the character takes the pose in the new shot, saved into it right away.

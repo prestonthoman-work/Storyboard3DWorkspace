@@ -61,7 +61,7 @@ extension SharedStateTests {
         @Test func demoComesWithFourFinishedShots() async throws {
             let app = try await makeDemo()
             #expect(app.demoStage == .intro)
-            #expect(app.demoStep == nil)       // the scene plays first
+            #expect(app.demoStep == .addShot)  // the scene plays first, but a shot added meanwhile counts
             #expect(app.demoShotIDs == app.animator.timeline.keyframes.map(\.id))
             // Shot 4 is finished like the others: Leo crouches to catch Ava, and it has a camera.
             let leo = try #require(app.objects.first { $0.name == "Leo" }).id
@@ -109,15 +109,13 @@ extension SharedStateTests {
             let app = try await makeActivityDemo()
             let ownShots = app.animator.timeline.keyframes.map(\.id)
 
-            // 1. Add a shot: it goes after the last panel, and its boxes are filled in.
+            // 1. Add a shot: it goes after the last panel, its boxes left blank for the viewer.
             app.demoAddShot()
             let shot = try #require(app.demoNewShot)
             #expect(app.animator.timeline.keyframes.last?.id == shot.id)
             #expect(app.animator.timeline.keyframes.count == ownShots.count + 1)
             #expect(app.animator.selectedKeyframeID == shot.id)
-            #expect(shot.dialogue == "AVA: Bye, everyone!")
-            #expect(!shot.action.isEmpty && !shot.note.isEmpty)
-            #expect(shot.shotType == .medium)
+            #expect(shot.dialogue.isEmpty && shot.action.isEmpty && shot.note.isEmpty)
             #expect(app.isDemoYourShot(shot.id))
             #expect(app.demoStep == .pose)
 
@@ -141,9 +139,91 @@ extension SharedStateTests {
         @Test func theStoryboardsOwnAddShotCountsToo() async throws {
             let app = try await makeActivityDemo()
             app.addKeyframe()
-            let shot = try #require(app.demoNewShot)
-            #expect(shot.dialogue == "AVA: Bye, everyone!")
+            _ = try #require(app.demoNewShot)
             #expect(app.demoStep == .pose)
+        }
+
+        @Test func aDemoThatForgotItsShotsStillCountsTheNewOne() async throws {
+            let app = try await makeActivityDemo()
+            app.addKeyframe()
+            let added = try #require(app.demoNewShot).id
+            // As an older build could leave it: the demo's own shots remembered as nothing.
+            let id = try #require(app.currentProject?.id)
+            UserDefaults.standard.set([String](), forKey: AppModel.demoShotsKey(id))
+            app.refreshDemoStage()
+            #expect(app.demoShotIDs.count == 4)
+            #expect(app.demoNewShot?.id == added)
+            #expect(app.demoStep == .pose)
+        }
+
+        @Test func addingAShotWhileTheSceneFirstPlaysCountsRightAway() async throws {
+            let app = try await makeDemo()
+            #expect(app.demoStage == .intro)
+            app.playDemoIntro()
+            app.addKeyframe()
+            #expect(app.demoStage == .activity)
+            let shot = try #require(app.demoNewShot)
+            #expect(app.animator.timeline.label(of: shot.id)?.panel == 5)
+            #expect(app.demoStep == .pose)
+        }
+
+        @Test func demoOpensWithItsPhotosOnPanelFour() async throws {
+            let app = try await makeDemo()
+            let keyframes = app.animator.timeline.keyframes
+            #expect(keyframes.count == 4)
+            for keyframe in keyframes {
+                #expect(app.photos.primaryPhoto(for: keyframe.id)?.camera != nil)
+            }
+            #expect(app.animator.selectedKeyframeID == keyframes.last?.id)
+            #expect(app.demoNewPanelNumber == 5)
+            // The prepared photos aren't an edit to undo, and they don't start the activity early.
+            #expect(!app.canUndo)
+            #expect(app.demoStage == .intro)
+        }
+
+        @Test func theNewShotIsPanelFiveFromAnyPanel() async throws {
+            let app = try await makeActivityDemo()
+            app.selectKeyframe(app.animator.timeline.keyframes[0])
+            app.addKeyframe()
+            let shot = try #require(app.demoNewShot)
+            #expect(app.animator.timeline.keyframes.last?.id == shot.id)
+            #expect(app.animator.timeline.label(of: shot.id)?.panel == 5)
+            #expect(app.demoNewPanelNumber == 5)
+            // Once the activity's step is done, Add Shot works as usual again: after the selected shot.
+            app.selectKeyframe(app.animator.timeline.keyframes[0])
+            app.addKeyframe()
+            #expect(app.animator.timeline.keyframes[1].id == app.animator.selectedKeyframeID)
+        }
+
+        @Test func pickingTheCharacterChecksOffPartOfStepTwo() async throws {
+            let app = try await makeActivityDemo()
+            app.demoAddShot()
+            #expect(!app.isDemoCharacterSelected)
+            app.selectObject(try ava(in: app).id)
+            #expect(app.isDemoCharacterSelected)
+            #expect(app.demoStep == .pose)
+            app.applyPreset(.waving)
+            #expect(app.demoStep == .photo)
+        }
+
+        @Test func aWavePosedByHandCounts() async throws {
+            let app = try await makeActivityDemo()
+            app.demoAddShot()
+            let ava = try ava(in: app)
+            app.selectObject(ava.id)
+            // Not the preset exactly: the arm a bit lower, the elbow less bent, a relaxed hand.
+            let byHand = CharacterPose([.leftShoulder: .init(twist: -60, side: 80), .leftElbow: .init(bend: 70)])
+            #expect(!byHand.matches(PosePreset.waving.pose))
+            app.workspace.setCharacterPose(byHand, on: ava.entity)
+            app.poseEditor.poseChanged()
+            #expect(app.demoStep == .photo)
+        }
+
+        @Test func onlyARaisedHandReadsAsAWave() {
+            #expect(PosePreset.waving.pose.hasHandRaised)
+            for preset in PosePreset.allCases where preset != .waving {
+                #expect(!preset.pose.hasHandRaised, "\(preset.name) shouldn't count as a wave")
+            }
         }
 
         @Test func aDifferentPoseDoesNotCount() async throws {
@@ -283,6 +363,9 @@ extension SharedStateTests {
 
         @Test func waitsForTheReadyMadePhotosBeforeFinishing() async throws {
             let app = try await makeActivityDemo()
+            // One of the demo's own photos is missing (as in a demo from before they came ready).
+            let first = try #require(app.photos.primaryPhoto(for: app.animator.timeline.keyframes[0].id))
+            app.photos.delete(first)
             app.demoAddShot()
             try givePhoto(to: try #require(app.demoNewShot).id, in: app)
             app.demoPhotoTaken()

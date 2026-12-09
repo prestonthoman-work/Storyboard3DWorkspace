@@ -6,13 +6,12 @@
 import PhotosUI
 import SwiftUI
 
-/// Everything that frames the scene: where the base sits, what it's made of, how big it
-/// is, and the backdrop behind it.
+/// Everything that frames the scene: what the base is made of, how big it is, and the
+/// backdrop behind it. (The base finds a table by itself.)
 struct SetPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UI.sectionSpacing) {
             PanelScroll {
-                TableStatusCard()
                 LockableSection { SurfaceSection() }
                 LockableSection { SizeSection() }
                 BackdropSection()
@@ -38,87 +37,12 @@ private struct LockableSection<Content: View>: View {
     }
 }
 
-// MARK: - Table
-
-/// Where the base is: on a table (green), searching, or floating, with a way to fix it.
-private struct TableStatusCard: View {
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(tint.opacity(0.18))
-                    .frame(width: 40, height: 40)
-                Image(systemName: symbol)
-                    .font(.title3)
-                    .foregroundStyle(tint)
-                    .symbolEffect(.pulse, isActive: appModel.tablePlacement == .searching)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.headline)
-                if let detail {
-                    Text(detail)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            if appModel.canFindTable {
-                Button("Find Table", systemImage: "scope") { appModel.findTable() }
-                    .buttonStyle(.bordered)
-                    .help("Move the base to the table nearest you")
-            }
-        }
-        .padding(UI.sectionPadding)
-        .platter()
-    }
-
-    private var symbol: String {
-        switch appModel.tablePlacement {
-        case .searching: "magnifyingglass"
-        case .onTable: "checkmark"
-        case .floating: "rectangle.dashed"
-        }
-    }
-
-    private var tint: Color {
-        switch appModel.tablePlacement {
-        case .onTable: .green
-        case .searching: .blue
-        case .floating: .orange
-        }
-    }
-
-    private var title: String {
-        switch appModel.tablePlacement {
-        case .searching: "Looking for a table…"
-        case .onTable: "On your table"
-        case .floating: "Not on a table"
-        }
-    }
-
-    private var detail: String? {
-        switch appModel.tablePlacement {
-        case .floating(let reason): reason
-        default: nil
-        }
-    }
-}
-
 // MARK: - Surface
 
 private struct SurfaceSection: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        @Bindable var appModel = appModel
-
         PanelSection("Surface", symbol: "square.3.layers.3d") {
             HStack(spacing: 10) {
                 ForEach(BaseTemplate.allCases) { template in
@@ -129,19 +53,6 @@ private struct SurfaceSection: View {
                         appModel.confirmBase()
                     }
                 }
-            }
-
-            PromptField(placeholder: "Or describe one, like desert dunes",
-                        text: $appModel.basePrompt,
-                        isWorking: appModel.isGeneratingBase,
-                        canSubmit: appModel.canGenerateBase) {
-                Task { await appModel.generateBase() }
-            }
-
-            if let error = appModel.baseError {
-                StatusMessage(error, kind: .error)
-            } else if let note = appModel.baseNote {
-                StatusMessage(note)
             }
         }
     }

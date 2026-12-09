@@ -23,7 +23,7 @@
 //    -PCPhoto 1            open Take Photo (the viewfinder)
 //    -PCShutter 1          with -PCPhoto, press the shutter for the selected shot and save the photo it
 //                          takes to tmp/presentation-renders/shutter.png
-//    -PCCustomize 1        open Customize
+//    -PCCustomize 1|set    open Customize (on its Set tab with "set")
 //    -PCSceneLock 1        turn on Lock Scene
 //    -PCScrub t            scrub the timeline to time t (seconds) after selecting
 //    -PCRenders 1          render the views listed in `renderViews` to tmp/presentation-renders
@@ -140,7 +140,9 @@ private struct PresentationCaptureDriver: ViewModifier {
         // unless -PCDemoStep asks to show it).
         guard await appModel.openDemo(fresh: true) else { return PresentationCapture.log("Couldn't open the demo") }
         let demoStep = defaults.string(forKey: "PCDemoStep").flatMap { Int($0) }
-        appModel.setDemoStage(demoStep == nil ? .finished : .activity)
+        // The trailer starts the demo fresh, so its card fills in as the tasks are done.
+        let trailer = defaults.string(forKey: "PCPerform") == "trailer"
+        appModel.setDemoStage(trailer ? .intro : demoStep == nil ? .finished : .activity)
 
         appModel.immersiveSpaceState = .inTransition
         switch await openImmersiveSpace(id: appModel.immersiveSpaceID) {
@@ -210,7 +212,10 @@ private struct PresentationCaptureDriver: ViewModifier {
         if let name = defaults.string(forKey: "PCSelect"), let object = appModel.objects.first(where: { $0.name == name }) {
             appModel.selectObject(object.id)
         }
-        if defaults.bool(forKey: "PCCustomize") { appModel.isCustomizing = true }
+        if defaults.bool(forKey: "PCCustomize") || defaults.string(forKey: "PCCustomize") == "set" {
+            appModel.isCustomizing = true
+            if defaults.string(forKey: "PCCustomize") == "set" { appModel.customizeSection = .set }
+        }
         if defaults.bool(forKey: "PCPhoto") { appModel.beginTakingPhoto() }
         if defaults.bool(forKey: "PCShutter"), let keyframe = appModel.animator.selectedKeyframe {
             try? await Task.sleep(for: .seconds(2))
@@ -320,14 +325,23 @@ private struct PresentationCaptureDriver: ViewModifier {
         beat("activity")
         await pause(1.8)
 
+        // The activity, done the way its steps say: the storyboard's Add Shot, then Ava under
+        // Characters, then her Wave quick pose (each part checks off on the card).
         beat("addShot")
-        appModel.demoAddShot()
-        await pause(2.2)
+        appModel.addKeyframe()
+        await pause(2.4)
 
-        beat("wave")
-        appModel.demoPoseCharacter()
+        beat("pickAva")
+        if let ava = appModel.demoCharacterID {
+            appModel.selectObject(ava)
+            await pause(1.6)
+            beat("wave")
+            appModel.applyPreset(.waving)
+            appModel.finishSceneEdit()
+            await pause(1.6)
+        }
         appModel.selectObject(nil)
-        await pause(2.2)
+        await pause(0.8)
 
         // Lift the set a little toward eye level by its move handle, so the photo frames it.
         beat("lift")
@@ -392,8 +406,8 @@ private struct PresentationCaptureDriver: ViewModifier {
             appModel.selectKeyframe(last)
             await pause(1.0)
             beat("type")
-            let base = last.dialogue
-            let line = "\nLEO: See you tomorrow, kiddo."
+            let base = last.dialogue.isEmpty ? "" : last.dialogue + "\n"
+            let line = "AVA: Bye, everyone!"
             for count in 1...line.count {
                 appModel.setDialogue(base + line.prefix(count), forKeyframe: last.id)
                 await pause(0.045)

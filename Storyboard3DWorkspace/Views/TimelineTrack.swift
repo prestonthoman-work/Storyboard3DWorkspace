@@ -215,7 +215,8 @@ struct TimelineTrack: View {
     }
 }
 
-/// Step between shots, and where the playhead is. Play is in the storyboard's header.
+/// Step between shots, play from the playhead, and where the playhead is. (The storyboard's
+/// header has a labeled Play too.)
 struct KeyframeTransport: View {
     @Environment(AppModel.self) private var appModel
     var showsShortcuts = false
@@ -230,6 +231,13 @@ struct KeyframeTransport: View {
             .disabled(!animator.canStepBackward)
             .help("Go to the previous shot")
             .modifier(Shortcut(enabled: showsShortcuts, key: .leftArrow))
+
+            Button(animator.isPlaying ? "Pause" : "Play", systemImage: animator.isPlaying ? "pause.fill" : "play.fill") {
+                animator.togglePlayback()
+            }
+            .contentTransition(.symbolEffect(.replace))
+            .disabled(!animator.timeline.canPlay)
+            .help(animator.timeline.canPlay ? (animator.isPlaying ? "Pause" : "Play the shots in order") : "Add a second shot to play")
 
             Button("Next Shot", systemImage: "forward.end.fill") {
                 appModel.stepKeyframe(forward: true)
