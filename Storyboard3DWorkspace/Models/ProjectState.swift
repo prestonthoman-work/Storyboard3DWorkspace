@@ -58,6 +58,9 @@ struct ProjectState: Codable, Equatable {
         var heldProps: [ObjectID: Hold]?
         var startsScene: Bool?
         var sceneTitle: String?
+        /// The shot's camera composition. Optional so projects saved before shot cameras load.
+        var shot: ShotCamera?
+        var cameraMoves: Bool?
     }
 
     struct Photo: Codable, Equatable {
@@ -70,6 +73,9 @@ struct ProjectState: Codable, Equatable {
         var lighting: LightingPreset?
         var backdropPose: CodableTransform?
         var look: CaptureLook?
+        /// The shot camera it was taken with, in the set's space. Nil for photos taken from
+        /// the viewer's head, before the shot camera existed.
+        var shot: ShotCamera?
     }
 
     var base: Base
@@ -81,6 +87,9 @@ struct ProjectState: Codable, Equatable {
     /// Lock Scene: every object is protected from editing, whatever its own lock says.
     /// Optional so older projects load.
     var isSceneLocked: Bool? = nil
+    /// The shot camera as it's placed now, which may differ from the selected shot's saved
+    /// composition until it's updated. Optional so older projects load.
+    var shotCamera: ShotCamera? = nil
 
     /// A new project: the Grass base at the default size, and nothing else.
     static let empty = ProjectState(
@@ -114,7 +123,7 @@ extension Keyframe {
                   dialogue: state.dialogue ?? "", action: state.action ?? "",
                   shotType: state.shotType, characterPoses: state.characterPoses ?? [:], holds: state.holds ?? false,
                   heldProps: state.heldProps ?? [:], startsScene: state.startsScene ?? false,
-                  sceneTitle: state.sceneTitle ?? "")
+                  sceneTitle: state.sceneTitle ?? "", shot: state.shot, cameraMoves: state.cameraMoves ?? false)
     }
 }
 
@@ -128,6 +137,7 @@ extension ProjectState.KeyframeState {
                   holds: keyframe.holds ? true : nil,
                   heldProps: keyframe.heldProps.isEmpty ? nil : keyframe.heldProps,
                   startsScene: keyframe.startsScene ? true : nil,
-                  sceneTitle: keyframe.sceneTitle.isEmpty ? nil : keyframe.sceneTitle)
+                  sceneTitle: keyframe.sceneTitle.isEmpty ? nil : keyframe.sceneTitle,
+                  shot: keyframe.shot, cameraMoves: keyframe.cameraMoves ? true : nil)
     }
 }

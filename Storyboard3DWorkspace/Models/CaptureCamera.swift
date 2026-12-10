@@ -56,7 +56,7 @@ nonisolated struct CaptureLens: Codable, Hashable, Identifiable {
 
 /// Where the capture camera is and which way it looks. Saved with each photo so it
 /// can be retaken or re-rendered from the same angle.
-struct CaptureCamera: Codable, Equatable {
+nonisolated struct CaptureCamera: Codable, Equatable {
     var position: SIMD3<Float>
     /// Camera looks down local -Z with +Y up.
     var orientation: simd_quatf

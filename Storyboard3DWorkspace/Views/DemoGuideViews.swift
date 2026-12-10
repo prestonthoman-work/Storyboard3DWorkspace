@@ -57,7 +57,7 @@ struct DemoTaskCard: View {
             }
             .animation(.snappy, value: appModel.demoStep)
             .animation(.snappy, value: appModel.isDemoCharacterSelected)
-            .animation(.snappy, value: appModel.isTakingPhoto)
+            .animation(.snappy, value: appModel.isComposingShot)
             .animation(.snappy, value: stage)
         }
     }
@@ -70,9 +70,9 @@ struct DemoTaskCard: View {
                 .font(.headline)
             HStack(alignment: .top, spacing: 10) {
                 nextStep(title: "Customize", systemImage: "slider.horizontal.3",
-                         detail: "Change the set's surface, size, and backdrop, or add objects. It's also the sliders button at the top right of this panel.") {
+                         detail: "Change the set's surface and size, or add objects. It's also the sliders button at the top right of this panel.") {
                     withAnimation(.smooth) {
-                        if appModel.isTakingPhoto { appModel.finishTakingPhoto() }
+                        if appModel.isComposingShot { appModel.finishComposingShot() }
                         appModel.customizeSection = .set
                         appModel.isCustomizing = true
                     }
@@ -136,8 +136,8 @@ struct DemoTaskCard: View {
                 : ["Under Characters below, tap \(activity.character) (\(activity.lookFor) in the set).",
                    "In the row of poses that opens under her name, tap \(QuickPoseRow.shortName(activity.pose))."]
         case .photo:
-            ["Tap Take Photo at the bottom of this panel.",
-             "A camera frame appears in front of you. Turn your head until \(activity.character) is in it, then press the round shutter button under the frame."]
+            ["Tap Compose Shot at the bottom of this panel.",
+             "A small camera appears in the set, with a live preview in the panel. Pinch and drag the camera (or tap Use My View) until \(activity.character) is in the preview, then press Take Photo."]
         }
     }
 
@@ -209,8 +209,8 @@ struct DemoTaskCard: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .disabled(step == .photo && appModel.isTakingPhoto)
-        .help(step == .photo ? "Open the camera on your panel" : "Do this step for me")
+        .disabled(step == .photo && appModel.isComposingShot)
+        .help(step == .photo ? "Bring out the shot camera on your panel" : "Do this step for me")
     }
 }
 

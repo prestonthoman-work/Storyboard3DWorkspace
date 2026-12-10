@@ -131,9 +131,9 @@ extension SharedStateTests {
 
             // 3. The camera opens on the new shot.
             app.demoTakePhoto()
-            #expect(app.isTakingPhoto)
+            #expect(app.isComposingShot)
             #expect(app.captureTarget?.keyframe.id == shot.id)
-            app.finishTakingPhoto()
+            app.finishComposingShot()
         }
 
         @Test func theStoryboardsOwnAddShotCountsToo() async throws {

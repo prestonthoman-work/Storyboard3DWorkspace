@@ -8,6 +8,7 @@ import CoreGraphics
 import Foundation
 import RealityKit
 import Testing
+import simd
 @testable import Storyboard3DWorkspace
 
 @MainActor
@@ -95,21 +96,24 @@ extension SharedStateTests {
             #expect(app.workspace.onionRoot.children.isEmpty)
         }
 
-        @Test func animaticNeedsAPhotographedKeyframe() async throws {
+        @Test func theAnimaticFollowsEachShotsCamera() async throws {
             let app = AppModel()
             await app.createProject(from: .streetCorner)
-            await app.useBuiltInSky()
-            #expect(!app.canExportAnimatic)
-            let camera = CaptureCamera.looking(from: [0, 1.3, 0.6], at: app.workspace.baseAnchor.position(relativeTo: nil),
-                                               lens: .standard)
-            app.photos.add(solidImage(), lens: .standard, keyframe: app.animator.timeline.keyframes[0].id, camera: camera)
+            // Every shot has its own camera, so the animatic needs no photos, only the backdrop.
+            await app.prepareBuiltInSky()
             #expect(app.canExportAnimatic)
+            let keyframes = app.animator.timeline.keyframes
+            for keyframe in keyframes {
+                let shot = try #require(keyframe.shot)
+                let frame = try #require(app.animaticCameraPath.frame(at: keyframe.time))
+                #expect(simd_distance(frame.camera.position, app.workspace.captureCamera(for: shot).position) < 1e-4)
+            }
         }
 
         @Test func animaticRendersAVideoOfTheMove() async throws {
             let app = AppModel()
             await app.createProject(from: .streetCorner)
-            await app.useBuiltInSky()
+            await app.prepareBuiltInSky()
             let target = app.workspace.baseAnchor.position(relativeTo: nil)
             let keyframes = app.animator.timeline.keyframes
             app.photos.add(solidImage(), lens: .wide, keyframe: keyframes[0].id,

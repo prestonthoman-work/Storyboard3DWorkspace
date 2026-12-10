@@ -171,7 +171,7 @@ extension SharedStateTests {
         @Test func theCameraPreviewIsASmallRenderOfTheShot() async throws {
             let app = AppModel()
             await app.createProject(from: .streetCorner)
-            await app.useBuiltInSky()
+            await app.prepareBuiltInSky()
             app.captureLook.depthOfField = DepthOfField(fStop: 2.8)
             let preview = try #require(await app.renderCameraPreview())
             #expect(Int(preview.size.width) == CompositionRenderer.previewWidth)

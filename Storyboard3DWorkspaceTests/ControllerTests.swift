@@ -28,10 +28,34 @@ extension SharedStateTests {
             return context.makeImage()!
         }
 
-        @Test func theSelfTimerCountsDownAndCanBeCancelled() async throws {
+        @Test func theShutterFiresRightAwayAndIsBusyFromThePress() async throws {
+            let capture = CaptureController(workspace: WorkspaceScene())
+            var fired = 0
+            capture.startCountdown { fired += 1 }
+            // Busy from the press itself, so a second press can't start another photo.
+            #expect(capture.isBusy)
+            capture.startCountdown { fired += 1 }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(fired == 1)
+            #expect(capture.countdown == nil)
+            #expect(!capture.isBusy)
+        }
+
+        @Test func cancellingRightAfterThePressTakesNoPhoto() async throws {
             let capture = CaptureController(workspace: WorkspaceScene())
             var fired = false
             capture.startCountdown { fired = true }
+            // Done pressed in the frame before the shutter: no timer is running, but it still stops.
+            capture.cancelCountdown()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!fired)
+            #expect(!capture.isBusy)
+        }
+
+        @Test func theSelfTimerCountsDownAndCanBeCancelled() async throws {
+            let capture = CaptureController(workspace: WorkspaceScene())
+            var fired = false
+            capture.startCountdown(seconds: 3) { fired = true }
             try await Task.sleep(for: .milliseconds(100))
             #expect(capture.countdown == 3)
             #expect(capture.isBusy)

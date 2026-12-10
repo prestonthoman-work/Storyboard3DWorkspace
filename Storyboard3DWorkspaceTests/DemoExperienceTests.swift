@@ -106,9 +106,9 @@ extension SharedStateTests {
             #expect(app.customizeSection == .objects)
         }
 
-        // MARK: Take Photo
+        // MARK: Compose Shot
 
-        @Test func takePhotoPicksTheNearestShotAndShowsTheViewfinder() async throws {
+        @Test func composeShotPicksTheNearestShotAndShowsTheShotCamera() async throws {
             let app = try await makeDemo()
             app.immersiveSpaceState = .open
             let keyframes = app.animator.timeline.keyframes
@@ -116,14 +116,16 @@ extension SharedStateTests {
             app.animator.scrub(to: keyframes[1].time + 0.1)
             #expect(app.animator.selectedKeyframeID == nil)
 
-            app.beginTakingPhoto()
-            #expect(app.isTakingPhoto)
-            #expect(app.isViewfinderVisible)
+            app.beginComposingShot()
+            #expect(app.isComposingShot)
+            #expect(app.isShotCameraVisible)
+            #expect(app.workspace.shotCameraRig.isVisible)
             #expect(app.animator.selectedKeyframeID == keyframes[1].id)
 
-            app.finishTakingPhoto()
-            #expect(!app.isTakingPhoto)
-            #expect(!app.isViewfinderVisible)
+            app.finishComposingShot()
+            #expect(!app.isComposingShot)
+            #expect(!app.isShotCameraVisible)
+            #expect(!app.workspace.shotCameraRig.isVisible)
         }
 
         // MARK: Locks

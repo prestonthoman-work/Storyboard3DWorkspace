@@ -233,7 +233,7 @@ struct KeyframeTransport: View {
             .modifier(Shortcut(enabled: showsShortcuts, key: .leftArrow))
 
             Button(animator.isPlaying ? "Pause" : "Play", systemImage: animator.isPlaying ? "pause.fill" : "play.fill") {
-                animator.togglePlayback()
+                appModel.togglePlayback()
             }
             .contentTransition(.symbolEffect(.replace))
             .disabled(!animator.timeline.canPlay)

@@ -14,36 +14,22 @@ struct ImmersiveView: View {
     /// The locked object a pinch is trying to drag, so the lock is only pointed at once per try.
     @State private var lockedDragTarget: Entity?
 
-    private static let countdownAttachmentID = "countdown"
-    private static let framingAttachmentID = "framing"
+    private static let shotCameraLabelAttachmentID = "shotCameraLabel"
     private static let toolbarAttachmentID = "objectToolbar"
     private static let rimReadoutAttachmentID = "rimReadout"
-    private static let cameraControlsAttachmentID = "cameraControls"
 
     var body: some View {
         RealityView { content, attachments in
             let workspace = appModel.workspace
             // These may still be parented to a previous session's content.
             workspace.root.removeFromParent()
-            workspace.viewfinder.removeFromParent()
             workspace.earpiece.removeFromParent()
             content.add(workspace.root)
-            content.add(workspace.viewfinder)
             content.add(workspace.earpiece)
 
-            // The self-timer count floats in the middle of the viewfinder.
-            if let countdown = attachments.entity(for: Self.countdownAttachmentID) {
-                countdown.position = [0, 0, -WorkspaceScene.viewfinderDistance]
-                workspace.viewfinder.addChild(countdown)
-            }
-            // Lens, format, and lighting sit just under the frame, like a camera's status line.
-            if let framing = attachments.entity(for: Self.framingAttachmentID) {
-                workspace.viewfinder.addChild(framing)
-            }
-            // The shutter and camera settings ride on the viewfinder, under the frame, so the
-            // whole camera moves as one.
-            if let controls = attachments.entity(for: Self.cameraControlsAttachmentID) {
-                workspace.viewfinder.addChild(controls)
+            // The shot camera's status (which shot, lens and frame, developing) floats above it.
+            if let label = attachments.entity(for: Self.shotCameraLabelAttachmentID) {
+                workspace.shotCameraRig.labelAnchor.addChild(label)
             }
             // Edits for the selected object float just above it.
             if let toolbar = attachments.entity(for: Self.toolbarAttachmentID) {
@@ -54,8 +40,14 @@ struct ImmersiveView: View {
                 workspace.rim.readoutAnchor.addChild(readout)
             }
 
+            // The shot camera is grabbed with the same system gesture as objects, but it isn't one:
+            // its events go to the camera, never to selection, snapping, gravity, or recoloring.
+            @MainActor func isShotCamera(_ entity: Entity) -> Bool {
+                entity.components.has(ShotCameraGripComponent.self)
+            }
             workspace.subscriptions = [
                 content.subscribe(to: ManipulationEvents.WillBegin.self) { event in
+                    if isShotCamera(event.entity) { appModel.shotCameraGrabBegan(); return }
                     workspace.setHeld(true, for: event.entity)
                     if let object = workspace.object(containing: event.entity) {
                         SoundEffects.play(.grab, on: object, gain: -14)
@@ -64,14 +56,17 @@ struct ImmersiveView: View {
                 },
                 // Moving previews any alignment; it never changes the object's rotation.
                 content.subscribe(to: ManipulationEvents.DidUpdateTransform.self) { event in
+                    if isShotCamera(event.entity) { appModel.shotCameraGrabMoved(); return }
                     appModel.manipulationUpdated(on: event.entity)
                 },
                 // Letting go hands the object to gravity.
                 content.subscribe(to: ManipulationEvents.WillRelease.self) { event in
+                    if isShotCamera(event.entity) { return }
                     workspace.setHeld(false, for: event.entity)
                     appModel.manipulationReleased(on: event.entity)
                 },
                 content.subscribe(to: ManipulationEvents.WillEnd.self) { event in
+                    if isShotCamera(event.entity) { appModel.shotCameraGrabEnded(); return }
                     workspace.setHeld(false, for: event.entity)
                     appModel.manipulationEnded(on: event.entity)
                     // Auto-save the new arrangement into the selected keyframe once it settles.
@@ -79,26 +74,12 @@ struct ImmersiveView: View {
                 }
             ]
         } update: { _, attachments in
-            appModel.workspace.setViewfinderVisible(appModel.isViewfinderVisible)
+            appModel.workspace.shotCameraRig.setVisible(appModel.isShotCameraVisible)
             updateLabels(attachments)
             appModel.workspace.setOnionSkin(appModel.onionSkinPoses, characterPoses: appModel.onionSkinCharacterPoses)
-            if let framing = attachments.entity(for: Self.framingAttachmentID) {
-                let half = WorkspaceScene.viewfinderHalfSize(for: appModel.captureLens)
-                framing.position = [0, -half.y - 0.014, -WorkspaceScene.viewfinderDistance]
-            }
-            if let controls = attachments.entity(for: Self.cameraControlsAttachmentID) {
-                let half = WorkspaceScene.viewfinderHalfSize(for: appModel.captureLens)
-                controls.position = [0, -half.y - 0.06, -WorkspaceScene.viewfinderDistance]
-            }
         } attachments: {
-            Attachment(id: Self.countdownAttachmentID) {
-                CountdownBadge()
-            }
-            Attachment(id: Self.framingAttachmentID) {
-                FramingLabel()
-            }
-            Attachment(id: Self.cameraControlsAttachmentID) {
-                ViewfinderControls()
+            Attachment(id: Self.shotCameraLabelAttachmentID) {
+                ShotCameraLabel()
             }
             Attachment(id: Self.toolbarAttachmentID) {
                 ObjectToolbar()
@@ -133,6 +114,15 @@ struct ImmersiveView: View {
                 }
                 .onEnded { _ in lockedDragTarget = nil }
         )
+        // The shot camera's framing guide: drag its outline to pan and tilt the camera.
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .targetedToEntity(where: .has(ShotCameraAimGripComponent.self))
+                .onChanged { value in
+                    appModel.dragShotAim(to: value.convert(value.location3D, from: .local, to: .scene))
+                }
+                .onEnded { _ in appModel.endShotAimDrag() }
+        )
         // The base's handle: slide the whole set along the table (or anywhere, when floating).
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -159,9 +149,6 @@ struct ImmersiveView: View {
                 .targetedToAnyEntity()
                 .onEnded { value in appModel.objectTapped(value.entity) }
         )
-        .onChange(of: appModel.isViewfinderVisible) { _, isVisible in
-            appModel.viewfinderVisibilityChanged(isVisible)
-        }
         .task {
             await appModel.workspaceDidOpen()
         }
@@ -190,33 +177,31 @@ extension ImmersiveView {
     }
 }
 
-private struct CountdownBadge: View {
+/// Above the shot camera: which shot it's composing, its lens and frame, and the developing
+/// spinner while a photo renders. Never in photos (the camera and its label aren't in the set).
+private struct ShotCameraLabel: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        ZStack {
-            if let remaining = appModel.captureCountdown {
-                Text("\(remaining)")
-                    .font(.system(size: 56, weight: .semibold, design: .rounded))
+        HStack(spacing: 6) {
+            if appModel.isCapturing {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Developing…")
+            } else {
+                Image(systemName: "video.fill")
+                    .foregroundStyle(appModel.isShotChanged ? .orange : .white.opacity(0.8))
+                Text([appModel.captureTarget.map { appModel.shotCode($0.keyframe.id) }, appModel.shotCamera.summary]
+                        .compactMap { $0 }.joined(separator: "  ·  "))
                     .monospacedDigit()
-                    .contentTransition(.numericText(countsDown: true))
-                    .frame(width: 96, height: 96)
-                    .glassBackgroundEffect(in: Circle())
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-            } else if appModel.isCapturing {
-                // After "1": the photo is rendering (several seconds with lens blur).
-                VStack(spacing: 6) {
-                    ProgressView()
-                    Text("Developing…")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                }
-                .frame(width: 112, height: 96)
-                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 24))
-                .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.6), value: appModel.captureCountdown)
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .glassBackgroundEffect(in: Capsule())
         .animation(.easeInOut(duration: 0.2), value: appModel.isCapturing)
+        .allowsHitTesting(false)
     }
 }
 
@@ -266,42 +251,6 @@ private struct TurntableReadout: View {
                 if !Task.isCancelled { showsAngle = false }
             }
         }
-    }
-}
-
-/// "35 mm · 2.39:1 · Golden Hour" under the viewfinder.
-/// Under the viewfinder: lighting, camera settings, and the shutter, so a photo can be set
-/// up and taken without looking away from the frame.
-private struct ViewfinderControls: View {
-    var body: some View {
-        HStack(spacing: 14) {
-            CaptureControls()
-                .fixedSize()
-            ShutterButton(size: 56)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassBackgroundEffect(in: Capsule())
-    }
-}
-
-private struct FramingLabel: View {
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "record.circle")
-                .foregroundStyle(appModel.isCapturing ? .red : .white.opacity(0.7))
-            Text([appModel.captureLens.label, appModel.captureLook.format.label, appModel.captureLighting.name]
-                    .joined(separator: "  ·  "))
-                .monospacedDigit()
-        }
-        .font(.system(size: 13, weight: .medium, design: .rounded))
-        .foregroundStyle(.white.opacity(0.85))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.35), in: Capsule())
-        .animation(.easeInOut(duration: 0.2), value: appModel.isCapturing)
     }
 }
 

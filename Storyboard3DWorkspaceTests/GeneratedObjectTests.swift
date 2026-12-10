@@ -6,6 +6,7 @@
 import Foundation
 import RealityKit
 import Testing
+import UIKit
 @testable import Storyboard3DWorkspace
 
 @MainActor
@@ -144,8 +145,86 @@ struct GeneratedObjectTests {
         await #expect(throws: ClaudeClient.Failure.self) { try await empty.generateObject(prompt: "a dragon") }
     }
 
-    @Test func basesStillUseTemplates() async throws {
-        #expect(try await service { chair() }.generateBase(prompt: "desert").recipe == .baseTemplate("sand"))
+    // MARK: Bases
+
+    private func snowyClearing(roads: BaseDesign.Roads = .none, paving: Bool = false) -> BaseDesign {
+        BaseDesign(name: "Snowy Clearing", groundColor: "#E8ECEF", patchColors: ["#DDE3E8", "#F2F4F5"],
+                   grass: .sparse, grassColors: ["#6F7F5A"], pebbles: .some, pebbleColors: ["#8A8D90"],
+                   flowers: .none, flowerColors: [], mounds: true, moundColor: "#F4F6F7", ripples: true,
+                   roads: roads, roadColor: "#6B5A48", roadMarkings: false, paving: paving, pavingColors: [])
+    }
+
+    private func baseService(key: String? = "test-key", calls: Calls = Calls(),
+                             design: @escaping () throws -> BaseDesign) -> ClaudeModelGenerationService {
+        ClaudeModelGenerationService(apiKey: { key }, design: { _, _ in throw Failure() }) { _, _ in
+            calls.count += 1
+            return try design()
+        }
+    }
+
+    @Test func withAKeyClaudeDesignsTheBase() async throws {
+        let calls = Calls()
+        let model = try await baseService(calls: calls) { self.snowyClearing() }.generateBase(prompt: "a snowy clearing")
+        #expect(calls.count == 1)
+        #expect(model.recipe == .generatedBase(snowyClearing()))
+        #expect(model.source == .service(name: "Claude"))
+        #expect(model.displayName == "Snowy Clearing")
+        // Objects stand on it at the same height as on a template.
+        #expect(model.entity.components[BaseSurfaceComponent.self]?.height
+                == BaseTemplateBuilder.make(.grass).components[BaseSurfaceComponent.self]?.height)
+        #expect(model.entity.findEntity(named: "Mounds") != nil)
+        #expect(model.entity.findEntity(named: "Ripples") != nil)
+        #expect(model.entity.findEntity(named: "Flowers") == nil)
+    }
+
+    @Test func withoutAKeyBasesMatchATemplateAndSaySo() async throws {
+        let calls = Calls()
+        let model = try await baseService(key: nil, calls: calls) { self.snowyClearing() }.generateBase(prompt: "desert")
+        #expect(calls.count == 0)
+        #expect(model.recipe == .baseTemplate("sand"))
+        #expect(model.note?.contains("Claude API key") == true)
+    }
+
+    @Test func aFailedBaseDesignSaysWhy() async throws {
+        let failing = baseService { throw ClaudeClient.Failure(message: "The Claude account is out of credit.") }
+        await #expect(throws: ClaudeClient.Failure.self) { try await failing.generateBase(prompt: "a moon") }
+        let offline = baseService { throw Failure() }
+        await #expect(throws: ClaudeClient.Failure.self) { try await offline.generateBase(prompt: "a moon") }
+    }
+
+    @Test func designedBasesRebuildTheSameFromTheirRecipe() throws {
+        let recipe = ModelRecipe.generatedBase(snowyClearing(roads: .crossing, paving: true))
+        let decoded = try JSONDecoder().decode(ModelRecipe.self, from: JSONEncoder().encode(recipe))
+        #expect(decoded == recipe)
+        #expect(recipe.defaultName == "Snowy Clearing")
+        #expect(!recipe.canRecolor)
+
+        let first = try #require(recipe.makeEntity()), second = try #require(decoded.makeEntity())
+        #expect(first.findEntity(named: "Road") != nil && first.findEntity(named: "Paving") != nil)
+        // Seeded from the name, so the scatter lands in the same places every time.
+        let bounds = { (entity: Entity) in entity.visualBounds(relativeTo: nil) }
+        #expect(bounds(first).min == bounds(second).min && bounds(first).max == bounds(second).max)
+    }
+
+    @Test func unreadableColorsStillBuild() {
+        var design = snowyClearing()
+        design.groundColor = "snow white"
+        design.grassColors = ["#12", "#zzzzzz"]
+        #expect(BaseTemplateBuilder.make(design).findEntity(named: "Terrain") != nil)
+        #expect(BaseTemplateBuilder.color("#FF0000") == UIColor(red: 1, green: 0, blue: 0, alpha: 1))
+    }
+
+    @Test func baseResponsesAndSchemaMatchTheDesignType() throws {
+        let json = String(data: try JSONEncoder().encode(snowyClearing()), encoding: .utf8)!
+        #expect(try ClaudeClient.parse(response(stopReason: "end_turn", text: json), as: BaseDesign.self) == snowyClearing())
+
+        // Every property the schema asks for is a field of BaseDesign, and all are required.
+        let schema = BaseDesign.schema
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let required = try #require(schema["required"] as? [String])
+        #expect(Set(required) == Set(properties.keys))
+        let encoded = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(snowyClearing())) as? [String: Any])
+        #expect(Set(encoded.keys) == Set(properties.keys))
     }
 
     // MARK: The API

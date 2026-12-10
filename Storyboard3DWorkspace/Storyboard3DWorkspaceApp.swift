@@ -17,8 +17,10 @@ struct Storyboard3DWorkspaceApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        ViewerFacingBackdropComponent.registerComponent()
-        ViewerFacingBackdropSystem.registerSystem()
+        ShotCameraGripComponent.registerComponent()
+        ShotCameraRigComponent.registerComponent()
+        ShotCameraAimGripComponent.registerComponent()
+        ShotCameraRigSystem.registerSystem()
         ObjectGravityComponent.registerComponent()
         GravitySurfaceComponent.registerComponent()
         ObjectGravitySystem.registerSystem()

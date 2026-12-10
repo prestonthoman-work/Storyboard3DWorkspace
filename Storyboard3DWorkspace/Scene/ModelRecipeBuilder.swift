@@ -23,6 +23,8 @@ extension ModelRecipe {
             return name
         case .generatedObject(let name, _, _):
             return prefix + name
+        case .generatedBase(let design):
+            return design.name
         }
     }
 
@@ -52,6 +54,8 @@ extension ModelRecipe {
         case .generatedObject(let name, let parts, let color):
             guard !parts.isEmpty else { return nil }
             return GeneratedObjectBuilder.make(name: name, parts: parts, tint: SampleObjectCatalog.color(named: color))
+        case .generatedBase(let design):
+            return BaseTemplateBuilder.make(design)
         }
     }
 }

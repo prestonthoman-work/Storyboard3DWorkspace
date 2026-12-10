@@ -9,7 +9,7 @@ import RealityKit
 import Testing
 @testable import Storyboard3DWorkspace
 
-/// Telling taps from grabs, gentle snapping, the rings, and the backdrop preference.
+/// Telling taps from grabs, gentle snapping, the rings, and the base.
 @MainActor
 struct InteractionTests {
 
@@ -236,7 +236,7 @@ struct InteractionTests {
         #expect(restored.sceneTitle == "Rooftop")
     }
 
-    // MARK: Base and backdrop
+    // MARK: Base
 
     @Test func theBaseSlidesAlongTheTableByItsHandle() {
         let scene = WorkspaceScene()
@@ -255,15 +255,12 @@ struct InteractionTests {
         #expect(snapshot.findEntity(named: WorkspaceScene.moveGripName) == nil)
     }
 
-    @Test func theBackdropKeepsToTheBaseNotTheObjects() {
+    @Test func thereIsNoBackdropInTheRoom() {
+        // The backdrop is only in the shot camera's picture: nothing in the room shows it or
+        // follows the viewer's head.
         let scene = WorkspaceScene()
         scene.setBase(BaseTemplateBuilder.make(.grass), size: 0.6)
-        let footprint = scene.backdrop.components[ViewerFacingBackdropComponent.self]?.footprint
-        #expect(footprint?.radius == 0.3)
-        // Moving an object far off the base doesn't change what the backdrop keeps behind.
-        let house = scene.addObject(SampleObjectCatalog.make(.house, tint: nil), name: "House")
-        house.position = [1.5, 0, 0]
-        #expect(scene.backdrop.components[ViewerFacingBackdropComponent.self]?.footprint?.radius == 0.3)
+        #expect(scene.root.findEntity(named: "Backdrop") == nil)
     }
 
     // MARK: Position snapping
@@ -476,116 +473,5 @@ struct InteractionTests {
     private func simd_angle(_ a: simd_quatf, _ b: simd_quatf) -> Float {
         let dot = min(abs(simd_dot(a.vector, b.vector)), 1)
         return 2 * acos(dot)
-    }
-
-    // MARK: Backdrop preference
-
-    private func makeDefaults() -> UserDefaults {
-        let name = "InteractionTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
-    }
-
-    @Test func backdropPreferenceIsRememberedAcrossLaunches() {
-        let defaults = makeDefaults()
-        let first = BackdropVisibilityController(defaults: defaults)
-        #expect(first.preference == .alwaysShow)
-        first.preference = .hideBetweenPhotos
-
-        // A new launch reads it back immediately, already hidden.
-        let relaunched = BackdropVisibilityController(defaults: defaults)
-        #expect(relaunched.preference == .hideBetweenPhotos)
-        #expect(!relaunched.isVisible)
-    }
-
-    @Test func aPhotoShowsTheBackdropThenHidesItWithoutChangingThePreference() {
-        let defaults = makeDefaults()
-        let backdrop = BackdropVisibilityController(defaults: defaults)
-        backdrop.preference = .hideBetweenPhotos
-
-        backdrop.photoStarted()
-        #expect(backdrop.isVisible && backdrop.isShownForPhoto)
-        backdrop.photoTaken()
-        #expect(!backdrop.isVisible)
-        #expect(BackdropVisibilityController(defaults: defaults).preference == .hideBetweenPhotos)
-    }
-
-    @Test func aFailedPhotoKeepsTheBackdropUpForARetry() {
-        let backdrop = BackdropVisibilityController(defaults: makeDefaults())
-        backdrop.preference = .hideBetweenPhotos
-        backdrop.photoStarted()
-        backdrop.photoFailed()
-        #expect(backdrop.isVisible)
-        // Leaving the camera puts it away.
-        backdrop.photoWorkflowEnded()
-        #expect(!backdrop.isVisible)
-    }
-
-    @Test func alwaysShowIsNeverHiddenByAPhoto() {
-        let backdrop = BackdropVisibilityController(defaults: makeDefaults())
-        backdrop.photoStarted()
-        backdrop.photoTaken()
-        backdrop.photoWorkflowEnded()
-        #expect(backdrop.isVisible)
-        #expect(!backdrop.isShownForPhoto)
-    }
-
-    @Test func hiddenBackdropIsStillUsedForPhotos() async throws {
-        let scene = WorkspaceScene()
-        scene.setBackdropShown(false, animated: false)
-        let context = CGContext(data: nil, width: 32, height: 18, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-        try await scene.setBackdropImage(try #require(context.makeImage()))
-        // Enabled (so captures frame against it), but faded out of the room.
-        #expect(scene.backdrop.isEnabled)
-        #expect(scene.backdrop.components[OpacityComponent.self]?.opacity == 0)
-        scene.setBackdropShown(true, animated: false)
-        #expect(scene.backdrop.components[OpacityComponent.self]?.opacity == 1)
-    }
-}
-
-extension SharedStateTests {
-    /// The backdrop preference through the app, which keeps it in the standard defaults.
-    @MainActor
-    @Suite(.serialized)
-    struct BackdropVisibilityAppTests {
-        @Test func hideBetweenPhotosAppliesAtLaunchAndSurvivesAPhotoSession() async throws {
-            let key = BackdropVisibilityController.defaultsKey
-            let saved = UserDefaults.standard.object(forKey: key)
-            defer { UserDefaults.standard.set(saved, forKey: key) }
-            UserDefaults.standard.set(BackdropVisibility.hideBetweenPhotos.rawValue, forKey: key)
-
-            let storage = FileManager.default.temporaryDirectory.appending(path: "BackdropVisibility-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
-            ProjectStore.storageOverride = storage
-
-            // Hidden from the very first frame, before any image is loaded.
-            let app = AppModel()
-            #expect(!app.workspace.isBackdropShown)
-
-            app.beginTakingPhoto()
-            app.showBackdropForFraming()
-            #expect(app.workspace.isBackdropShown)
-            #expect(app.isBackdropShownForPhoto)
-
-            // Leaving the camera hides it again, and the preference is untouched.
-            app.finishTakingPhoto()
-            #expect(!app.workspace.isBackdropShown)
-            #expect(app.backdropVisibilityPreference == .hideBetweenPhotos)
-            #expect(UserDefaults.standard.string(forKey: key) == BackdropVisibility.hideBetweenPhotos.rawValue)
-
-            // Cancelling a countdown keeps it up for a retry.
-            app.beginTakingPhoto()
-            app.showBackdropForFraming()
-            app.cancelCapture()
-            #expect(app.workspace.isBackdropShown)
-            app.hideBackdropForNow()
-            #expect(!app.workspace.isBackdropShown)
-
-            app.backdropVisibilityPreference = .alwaysShow
-            #expect(app.workspace.isBackdropShown)
-        }
     }
 }

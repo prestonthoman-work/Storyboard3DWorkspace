@@ -39,6 +39,7 @@ private struct ShotCard: View {
             if let keyframe = animator.selectedKeyframe {
                 ShotPicture(keyframeID: keyframe.id)
                 ShotEditingStatus()
+                ShotCameraRow()
                 DisclosureGroup(isExpanded: $showsDetails) {
                     ShotDetails(keyframe: keyframe)
                         .padding(.top, 10)
@@ -93,6 +94,40 @@ private struct ShotCard: View {
                     .font(.title3.weight(.semibold))
             }
         }
+    }
+}
+
+/// The selected shot's camera at a glance: its lens and frame, whether the camera has been
+/// changed since the shot was saved (with Update right there), and Compose Shot.
+private struct ShotCameraRow: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if appModel.isShotChanged, let id = appModel.animator.selectedKeyframeID {
+                Label("Camera changed", systemImage: "camera.badge.ellipsis")
+                    .foregroundStyle(.orange)
+                Spacer(minLength: 4)
+                Button("Revert") { appModel.revertShot() }
+                Button("Update \(appModel.shotCode(id))") { appModel.updateSelectedShot() }
+                    .buttonStyle(.borderedProminent)
+            } else {
+                Label("Camera: \(appModel.savedShot?.summary ?? appModel.shotCamera.summary)", systemImage: "video")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer(minLength: 4)
+                Button("Compose Shot", systemImage: "camera.viewfinder") {
+                    withAnimation(.smooth) {
+                        appModel.isCustomizing = false
+                        appModel.beginComposingShot()
+                    }
+                }
+                .help("Place and aim this shot's camera, with a live preview")
+            }
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .animation(.snappy, value: appModel.isShotChanged)
     }
 }
 
@@ -249,6 +284,17 @@ private struct ShotDetails: View {
                 }
                 .pickerStyle(.segmented)
                 .help("Glide moves everything smoothly to the next shot. Hold, then Cut keeps this pose until the next shot, then jumps to it.")
+            }
+
+            if appModel.canMoveCamera(from: keyframe.id) {
+                Picker("Camera into the next shot", selection: Binding(
+                    get: { keyframe.cameraMoves },
+                    set: { appModel.setCameraMoves($0, forKeyframe: keyframe.id) })) {
+                    Label("Camera Cuts", systemImage: "scissors").tag(false)
+                    Label("Camera Moves", systemImage: "video.badge.waveform").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .help("Camera Cuts jumps straight to the next shot's framing. Camera Moves glides the camera from this shot's framing to the next one during playback and the animatic.")
             }
 
             if keyframePhotos.count > 1 {
@@ -507,76 +553,10 @@ struct AnyLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
-// MARK: - Taking a photo
-
-/// The camera, while taking a photo: which shot it's for, the shutter, and the camera's settings.
-struct PhotoPanel: View {
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: UI.sectionSpacing) {
-            PanelScroll {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Take a Photo")
-                            .font(.title2.weight(.bold))
-                        Spacer(minLength: 8)
-                        ShotChooser()
-                    }
-                    Text("Stand where the camera should be and frame the shot in the viewfinder. The photo becomes this shot's picture in the storyboard.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let keyframe = appModel.captureTarget?.keyframe {
-                        ShotPicture(keyframeID: keyframe.id, photo: appModel.focusedKeyframePhoto)
-                    }
-
-                    HStack(spacing: 16) {
-                        ShutterButton(size: 72)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(appModel.captureCountdown == nil ? "Press the shutter" : "Look at the set…")
-                                .font(.headline)
-                            Text("A 3-second timer lets you look back at the set before it fires.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    CaptureStatusLine()
-                }
-                .padding(UI.sectionPadding)
-                .platter()
-
-                PanelSection("Camera", symbol: "camera.aperture") {
-                    CaptureControls()
-                    Divider()
-                    BackdropVisibilityControl()
-                }
-
-                if let keyframe = appModel.captureTarget?.keyframe, appModel.photos.photos(for: keyframe.id).count > 1 {
-                    ShotPhotoStrip(keyframeID: keyframe.id)
-                        .padding(UI.sectionPadding)
-                        .platter()
-                }
-            }
-
-            ActionBar {
-                Spacer(minLength: 0)
-                Button {
-                    withAnimation(.smooth) { appModel.finishTakingPhoto() }
-                } label: {
-                    Label("Done", systemImage: "checkmark")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .help("Put the camera away")
-            }
-        }
-    }
-}
+// MARK: - Composing a shot
 
 /// Which shot the photo goes to, and a menu to choose another.
-private struct ShotChooser: View {
+struct ShotChooser: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
@@ -593,14 +573,14 @@ private struct ShotChooser: View {
             Label(appModel.captureTarget.map { "For \(appModel.shotTitle($0.keyframe.id))" } ?? "Choose a Shot",
                   systemImage: "rectangle.on.rectangle")
         }
-        .disabled(appModel.captureCountdown != nil || appModel.isCapturing)
-        .help("Choose the shot this photo is for. The set moves to that moment.")
+        .disabled(appModel.isCapturing)
+        .help("Choose the shot to compose. The set and the camera move to that shot.")
     }
 }
 
 // MARK: - Customize
 
-/// The detailed editing tools: the set (surface, size, backdrop, table) and objects (adding,
+/// The detailed editing tools: the set (surface, size, table) and objects (adding,
 /// colors, proportions, holding). Locks still apply here; customizing never unlocks anything.
 struct CustomizePanel: View {
     @Environment(AppModel.self) private var appModel

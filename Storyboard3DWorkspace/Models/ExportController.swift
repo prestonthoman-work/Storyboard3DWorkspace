@@ -75,11 +75,15 @@ final class ExportController {
         (keyframes.filter { photos.primaryPhoto(for: $0.id) != nil }.count, keyframes.count)
     }
 
-    /// The animatic's camera move: each keyframe's primary photo angle, in timeline order.
-    static func cameraPath(for keyframes: [Keyframe], photos: PhotoLibrary) -> CameraPath {
-        CameraPath(stops: keyframes.compactMap { keyframe in
-            guard let camera = photos.primaryPhoto(for: keyframe.id)?.camera else { return nil }
-            return CameraPath.Stop(time: keyframe.time, camera: camera)
+    /// The animatic's camera move from each shot's saved camera composition, placed in the room
+    /// with the set's current transform. The camera cuts at each shot unless a shot asks to
+    /// glide into the next (see `KeyframeTimeline.cameraGlides(from:)`).
+    static func cameraPath(for timeline: KeyframeTimeline, setToWorld: simd_float4x4) -> CameraPath {
+        let keyframes = timeline.keyframes
+        return CameraPath(stops: keyframes.indices.compactMap { index in
+            guard let shot = keyframes[index].shot else { return nil }
+            return CameraPath.Stop(time: keyframes[index].time, camera: shot.captureCamera(setToWorld: setToWorld),
+                                   movesToNext: timeline.cameraGlides(from: index))
         })
     }
 
@@ -128,9 +132,9 @@ final class ExportController {
     struct AnimaticInput {
         let timeline: KeyframeTimeline
         let cameraPath: CameraPath
-        /// Where the backdrop sits; nil leaves it where it is.
-        let backdropPose: Transform?
-        let background: CGImage
+        /// The backdrop at a time in the timeline: the shot's own (switching at each cut, or
+        /// halfway through a camera move), straight behind the set as each frame's camera sees it.
+        let backdrop: (TimeInterval) -> CompositionRenderer.Backdrop
         let lighting: LightingPreset
         let look: CaptureLook
         let title: String
@@ -173,8 +177,7 @@ final class ExportController {
                                : (SlideshowExporter.width, SlideshowExporter.height)
         do {
             let sequence = try await CompositionRenderer.Sequence(
-                backdrop: workspace.backdrop, backdropPose: input.backdropPose, background: input.background,
-                lighting: input.lighting, look: input.look,
+                backdrop: input.backdrop(0), lighting: input.lighting, look: input.look,
                 width: renderSize.0, height: renderSize.1)
             writer = try VideoStreamWriter(url: url, framesPerSecond: fps,
                                            size: crops ? input.look.format.videoSize : (SlideshowExporter.width, SlideshowExporter.height))
@@ -187,7 +190,7 @@ final class ExportController {
                 let snapshot = workspace.snapshot(at: timeline.poses(at: time, walkers: input.walkers),
                                                   characterPoses: timeline.characterPoses(at: time, walkers: input.walkers),
                                                   keyframedObjects: keyframed, holds: timeline.heldProps(at: time))
-                var image = try await sequence.render(snapshot: snapshot, frame: frame)
+                var image = try await sequence.render(snapshot: snapshot, frame: frame, backdrop: input.backdrop(time))
                 if crops { image = Self.picture(of: image, format: input.look.format) }
                 try await writer?.append(image)
                 lastImage = image

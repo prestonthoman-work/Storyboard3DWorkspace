@@ -20,7 +20,7 @@
 //    -PCTimelineReopen 1   reopen the storyboard window in its usual place, beside the panel
 //    -PCSelect name        select an object or character by name
 //    -PCPoseStudio 1       open the Pose Studio for the selected character
-//    -PCPhoto 1            open Take Photo (the viewfinder)
+//    -PCPhoto 1            open Compose Shot (the shot camera)
 //    -PCShutter 1          with -PCPhoto, press the shutter for the selected shot and save the photo it
 //                          takes to tmp/presentation-renders/shutter.png
 //    -PCCustomize 1|set    open Customize (on its Set tab with "set")
@@ -28,7 +28,6 @@
 //    -PCScrub t            scrub the timeline to time t (seconds) after selecting
 //    -PCRenders 1          render the views listed in `renderViews` to tmp/presentation-renders
 //    -PCViews spec         replace those views: "name:ex,ey,ez:tx,ty,tz:mm;name2:..." (base space, meters)
-//    -PCBackdrop hide|show set Backdrop Image to Hide Between Photos or Always Show
 //    -PCStop projects      stop on the projects screen (after making the demo), without opening it
 //    -PCViewer 1           open the full-screen storyboard viewer (Present)
 //    -PCSlideshow 1        export the slideshow MP4 (to tmp, the app's normal export location)
@@ -202,12 +201,6 @@ private struct PresentationCaptureDriver: ViewModifier {
         }
 
 
-        switch defaults.string(forKey: "PCBackdrop") {
-        case "hide": appModel.backdropVisibilityPreference = .hideBetweenPhotos
-        case "show": appModel.backdropVisibilityPreference = .alwaysShow
-        default: break
-        }
-
         if defaults.bool(forKey: "PCSceneLock") { appModel.setSceneLocked(true) }
         if let name = defaults.string(forKey: "PCSelect"), let object = appModel.objects.first(where: { $0.name == name }) {
             appModel.selectObject(object.id)
@@ -216,7 +209,7 @@ private struct PresentationCaptureDriver: ViewModifier {
             appModel.isCustomizing = true
             if defaults.string(forKey: "PCCustomize") == "set" { appModel.customizeSection = .set }
         }
-        if defaults.bool(forKey: "PCPhoto") { appModel.beginTakingPhoto() }
+        if defaults.bool(forKey: "PCPhoto") { appModel.beginComposingShot() }
         if defaults.bool(forKey: "PCShutter"), let keyframe = appModel.animator.selectedKeyframe {
             try? await Task.sleep(for: .seconds(2))
             let before = appModel.photos.primaryPhoto(for: keyframe.id)?.id
@@ -364,7 +357,7 @@ private struct PresentationCaptureDriver: ViewModifier {
         beat("photoLanded")
         let landed = Date.now
         await pause(0.5)
-        appModel.finishTakingPhoto()
+        appModel.finishComposingShot()
         // Slide the set down and back, so it sits under the storyboard that comes up next.
         let raised = workspace.baseAnchor.position(relativeTo: nil)
         let down = SIMD3<Float>(0, -0.17, -0.12)
@@ -428,7 +421,7 @@ private struct PresentationCaptureDriver: ViewModifier {
         let folder = PresentationCapture.rendersFolder
         try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard let background = appModel.background,
+        guard let backdrop = appModel.renderBackdrop(for: appModel.shotCamera),
               let keyframe = appModel.animator.timeline.keyframe(appModel.animator.selectedKeyframeID ?? UUID()) else {
             return PresentationCapture.log("Nothing to render")
         }
@@ -452,8 +445,8 @@ private struct PresentationCaptureDriver: ViewModifier {
             let camera = workspace.baseCamera(eye: view.eye, target: view.target, lens: view.lens)
             do {
                 let image = try await CompositionRenderer().render(
-                    snapshot: snapshot, backdrop: workspace.backdrop, backdropPose: nil, background: background.image,
-                    camera: camera, lighting: appModel.captureLighting, look: appModel.captureLook)
+                    snapshot: snapshot, backdrop: backdrop, camera: camera,
+                    lighting: appModel.captureLighting, look: appModel.captureLook)
                 if let data = UIImage(cgImage: image).pngData() {
                     try data.write(to: folder.appendingPathComponent("\(view.name).png"))
                 }

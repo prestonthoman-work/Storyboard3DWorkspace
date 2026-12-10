@@ -32,6 +32,14 @@ struct Keyframe: Identifiable {
     var startsScene = false
     /// The scene's title, such as "Kitchen, Night". Kept on the shot that starts the scene.
     var sceneTitle = ""
+    /// This shot's camera composition: where the shot camera stands, where it points, its
+    /// lens and frame shape. Nil only for shots saved before cameras were, until the project
+    /// gives them a starting composition.
+    var shot: ShotCamera?
+    /// The camera glides from this shot's composition to the next shot's during playback and
+    /// the animatic. Off by default: storyboard panels are usually separate cuts, so the camera
+    /// jumps to the next composition unless this is asked for.
+    var cameraMoves = false
 }
 
 /// A shot's storyboard label: its scene number and its letter within the scene, like "1A".
@@ -110,14 +118,14 @@ struct KeyframeTimeline {
     mutating func insert(_ poses: [ObjectID: Transform], characters: [ObjectID: CharacterPose] = [:],
                          after id: Keyframe.ID, note: String = "", dialogue: String = "", action: String = "",
                          shotType: ShotType? = nil,
-                         holds: Bool = false) -> Keyframe? {
+                         holds: Bool = false, shot: ShotCamera? = nil, cameraMoves: Bool = false) -> Keyframe? {
         guard let index = index(of: id) else { return nil }
         for later in keyframes.indices where later > index {
             keyframes[later].time += Self.spacing
         }
         let keyframe = Keyframe(time: keyframes[index].time + Self.spacing, poses: poses, note: note,
                                 dialogue: dialogue, action: action, shotType: shotType,
-                                characterPoses: characters, holds: holds)
+                                characterPoses: characters, holds: holds, shot: shot, cameraMoves: cameraMoves)
         keyframes.insert(keyframe, at: index + 1)
         return keyframe
     }
@@ -142,7 +150,8 @@ struct KeyframeTimeline {
         guard let original = keyframe(id) else { return nil }
         return insert(original.poses, characters: original.characterPoses, after: id, note: original.note,
                       dialogue: original.dialogue, action: original.action,
-                      shotType: original.shotType, holds: original.holds)
+                      shotType: original.shotType, holds: original.holds, shot: original.shot,
+                      cameraMoves: original.cameraMoves)
     }
 
     /// The time a keyframe would land at if dragged to `time`: snapped to the grid and kept
@@ -180,6 +189,28 @@ struct KeyframeTimeline {
     mutating func setHolds(_ holds: Bool, for id: Keyframe.ID) {
         guard let index = index(of: id) else { return }
         keyframes[index].holds = holds
+    }
+
+    mutating func setShot(_ shot: ShotCamera?, for id: Keyframe.ID) {
+        guard let index = index(of: id) else { return }
+        keyframes[index].shot = shot
+    }
+
+    mutating func setCameraMoves(_ moves: Bool, for id: Keyframe.ID) {
+        guard let index = index(of: id) else { return }
+        keyframes[index].cameraMoves = moves
+    }
+
+    /// Gives every shot without a saved composition one, from `makeShot` (given the keyframe).
+    /// - Returns: True if any shot was filled in.
+    @discardableResult
+    mutating func fillMissingShots(_ makeShot: (Keyframe) -> ShotCamera) -> Bool {
+        var filled = false
+        for index in keyframes.indices where keyframes[index].shot == nil {
+            keyframes[index].shot = makeShot(keyframes[index])
+            filled = true
+        }
+        return filled
     }
 
     mutating func setShotType(_ shotType: ShotType?, for id: Keyframe.ID) {
@@ -356,6 +387,33 @@ struct KeyframeTimeline {
             result[objectID] = pose
         }
         return result
+    }
+
+    // MARK: Camera
+
+    /// Whether the camera glides from the keyframe at `index` to the next one: only when that
+    /// shot asks for a camera move, doesn't hold, and the next shot is in the same scene.
+    func cameraGlides(from index: Int) -> Bool {
+        guard keyframes.indices.contains(index), index + 1 < keyframes.count else { return false }
+        let from = keyframes[index]
+        return from.cameraMoves && !from.holds && !startsScene(at: index + 1)
+            && from.shot != nil && keyframes[index + 1].shot != nil
+    }
+
+    /// The shot camera at `time`: the composition of the shot in effect, or, where a shot asks
+    /// the camera to move to the next one, partway between the two (eased like objects).
+    /// Everywhere else the camera cuts at each shot. Nil when no shot has a composition.
+    func shot(at time: TimeInterval) -> ShotCamera? {
+        guard !keyframes.isEmpty else { return nil }
+        let index = keyframes.lastIndex(where: { $0.time <= time + 1e-6 }) ?? 0
+        let governing = keyframes[index]
+        guard cameraGlides(from: index), let start = governing.shot, let end = keyframes[index + 1].shot else {
+            return governing.shot ?? keyframes[...index].last(where: { $0.shot != nil })?.shot
+                ?? keyframes.first(where: { $0.shot != nil })?.shot
+        }
+        let next = keyframes[index + 1]
+        let linear = Float(min(max((time - governing.time) / max(next.time - governing.time, 1e-6), 0), 1))
+        return start.interpolated(to: end, linear * linear * (3 - 2 * linear))
     }
 
     // MARK: Walking

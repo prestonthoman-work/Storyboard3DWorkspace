@@ -5,7 +5,7 @@
 
 import simd
 
-extension simd_quatf {
+nonisolated extension simd_quatf {
     /// A rotation that points local +Z along `forward` while keeping local +Y as close
     /// to world up as possible, so the result never rolls.
     ///

@@ -15,10 +15,20 @@ enum ClaudeAPIKey {
 
     /// The saved key, or the scheme's environment variable, or nil.
     static var current: String? {
-        if let saved = saved { return saved }
-        let environment = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"]?
+        saved ?? environment
+    }
+
+    /// The scheme's `ANTHROPIC_API_KEY`, when running from Xcode.
+    static var environment: String? {
+        let key = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return environment?.isEmpty == false ? environment : nil
+        return key?.isEmpty == false ? key : nil
+    }
+
+    /// The key's last four characters, so people can tell which key is in use without
+    /// seeing it.
+    static func hint(for key: String) -> String {
+        "••••" + key.suffix(4)
     }
 
     static var saved: String? {

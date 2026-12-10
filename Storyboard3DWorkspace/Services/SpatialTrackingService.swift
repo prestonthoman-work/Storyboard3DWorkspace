@@ -110,9 +110,13 @@ final class SpatialTrackingService {
         return SIMD3(translation.x, translation.y, translation.z)
     }
 
+    /// Stands in for head tracking where there is none (tests). Nil uses ARKit.
+    var simulatedViewerTransform: simd_float4x4?
+
     /// The viewer's full head pose (position and facing direction), or nil when head
     /// tracking isn't available. The device looks down its -Z axis with +Y up.
     var viewerTransform: simd_float4x4? {
+        if let simulatedViewerTransform { return simulatedViewerTransform }
         guard let worldTracking, worldTracking.state == .running,
               let anchor = worldTracking.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()),
               anchor.isTracked

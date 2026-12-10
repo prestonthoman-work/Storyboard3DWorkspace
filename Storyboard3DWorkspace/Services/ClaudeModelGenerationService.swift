@@ -43,25 +43,29 @@ nonisolated struct ObjectDesign: Codable, Equatable {
 
 /// Generates objects with Claude: Claude designs the object from simple shapes, which are
 /// built in the same low-poly style as the built-in objects. People still become built-in
-/// poseable characters, prompts that just name a built-in object ("a red house") use it, and
-/// bases use the built-in templates.
+/// poseable characters, and prompts that just name a built-in object ("a red house") use it.
+/// Bases are designed by Claude too: it picks the ground's colors and scattered details.
 ///
 /// Without an API key, prompts are matched like sample mode. With one, a failed request
 /// throws its reason (a bad key, no credit, a timeout) instead of placing a stand-in, so the
 /// person sees what went wrong and can try again.
 struct ClaudeModelGenerationService: ModelGenerationService {
     typealias Designer = (_ prompt: String, _ apiKey: String) async throws -> ObjectDesign
+    typealias BaseDesigner = (_ prompt: String, _ apiKey: String) async throws -> BaseDesign
 
     static let serviceName = "Claude"
 
     let apiKey: () -> String?
     let design: Designer
+    let designBase: BaseDesigner
     private let sample = SampleModelGenerationService()
 
     init(apiKey: @escaping () -> String? = { ClaudeAPIKey.current },
-         design: @escaping Designer = { try await ClaudeClient().design(prompt: $0, apiKey: $1) }) {
+         design: @escaping Designer = { try await ClaudeClient().design(prompt: $0, apiKey: $1) },
+         designBase: @escaping BaseDesigner = { try await ClaudeClient().designBase(prompt: $0, apiKey: $1) }) {
         self.apiKey = apiKey
         self.design = design
+        self.designBase = designBase
     }
 
     var source: ModelSource {
@@ -99,7 +103,28 @@ struct ClaudeModelGenerationService: ModelGenerationService {
     }
 
     func generateBase(prompt: String) async throws -> GeneratedModel {
-        try await sample.generateBase(prompt: prompt)
+        guard let key = apiKey() else {
+            let model = try await sample.generateBase(prompt: prompt)
+            return GeneratedModel(displayName: model.displayName, source: model.source, recipe: model.recipe,
+                                  entity: model.entity,
+                                  note: ["Add a Claude API key to design bases.", model.note].compactMap { $0 }.joined(separator: " "))
+        }
+        var design: BaseDesign
+        do {
+            design = try await designBase(prompt, key)
+        } catch let failure as ClaudeClient.Failure {
+            throw failure
+        } catch {
+            throw ClaudeClient.Failure(message: "Couldn't reach Claude. Check your internet connection.")
+        }
+        design.name = Self.cleanName(design.name, prompt: prompt)
+        return GeneratedModel(
+            displayName: design.name,
+            source: .service(name: Self.serviceName),
+            recipe: .generatedBase(design),
+            entity: BaseTemplateBuilder.make(design),
+            note: "Designed by Claude. Generate again for a different take, or pick a surface above."
+        )
     }
 
     private func fallback(prompt: String, reason: String) async throws -> GeneratedModel {
@@ -194,14 +219,29 @@ struct ClaudeClient {
     var session: URLSession = .shared
 
     func design(prompt: String, apiKey: String) async throws -> ObjectDesign {
+        let data = try await structured(system: ClaudeModelGenerationService.instructions,
+                                        message: "Design this object: \(prompt)",
+                                        schema: ClaudeModelGenerationService.schema, apiKey: apiKey)
+        return try Self.parse(data)
+    }
+
+    func designBase(prompt: String, apiKey: String) async throws -> BaseDesign {
+        let data = try await structured(system: BaseDesign.instructions, message: "Design this base: \(prompt)",
+                                        schema: BaseDesign.schema, apiKey: apiKey, effort: "low")
+        return try Self.parse(data, as: BaseDesign.self)
+    }
+
+    /// Sends one message and returns the raw response, whose text matches `schema`.
+    private func structured(system: String, message: String, schema: [String: Any], apiKey: String,
+                            effort: String = "medium") async throws -> Data {
         let body: [String: Any] = [
             "model": Self.model,
             "max_tokens": 16000,
-            "system": ClaudeModelGenerationService.instructions,
-            "messages": [["role": "user", "content": "Design this object: \(prompt)"]],
+            "system": system,
+            "messages": [["role": "user", "content": message]],
             "output_config": [
-                "effort": "medium",
-                "format": ["type": "json_schema", "schema": ClaudeModelGenerationService.schema]
+                "effort": effort,
+                "format": ["type": "json_schema", "schema": schema]
             ] as [String: Any],
             // If a safety classifier declines, the API retries on Anthropic's recommended model.
             "fallbacks": "default"
@@ -214,9 +254,7 @@ struct ClaudeClient {
         request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
         request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let data = try await send(request)
-        return try Self.parse(data)
+        return try await send(request)
     }
 
     /// Checks a key with the free Models endpoint, so a bad key is caught when it's entered
@@ -263,7 +301,7 @@ struct ClaudeClient {
 
     static func message(forStatus status: Int, body: Data) -> String {
         switch status {
-        case 401: return "Claude didn't accept the API key. Check it under Claude API Key in the Objects tab."
+        case 401: return "Claude didn't accept the API key. Check it under Claude API Key in the Objects or Set tab."
         case 402: return "The Claude account is out of credit."
         case 403: return "This API key isn't allowed to use Claude."
         case 429: return "Claude's usage limit was reached. Try again later."
@@ -275,26 +313,32 @@ struct ClaudeClient {
         }
     }
 
-    /// Reads the design from a Messages API response.
+    /// Reads the object design from a Messages API response.
     static func parse(_ data: Data) throws -> ObjectDesign {
-        struct Response: Decodable {
-            struct Block: Decodable {
-                let type: String
-                let text: String?
-            }
-            let content: [Block]
-            let stop_reason: String?
+        try parse(data, as: ObjectDesign.self)
+    }
+
+    /// Reads a structured answer from a Messages API response.
+    private struct Response: Decodable {
+        struct Block: Decodable {
+            let type: String
+            let text: String?
         }
+        let content: [Block]
+        let stop_reason: String?
+    }
+
+    static func parse<Answer: Decodable>(_ data: Data, as: Answer.Type) throws -> Answer {
         guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
             throw Failure(message: "Claude's answer couldn't be read.")
         }
         switch response.stop_reason {
         case "refusal": throw Failure(message: "Claude wouldn't make that.")
-        case "max_tokens": throw Failure(message: "That object was too complicated to finish.")
+        case "max_tokens": throw Failure(message: "That was too complicated to finish.")
         default: break
         }
         let text = response.content.filter { $0.type == "text" }.compactMap(\.text).joined()
-        guard let design = try? JSONDecoder().decode(ObjectDesign.self, from: Data(text.utf8)) else {
+        guard let design = try? JSONDecoder().decode(Answer.self, from: Data(text.utf8)) else {
             throw Failure(message: "Claude's answer couldn't be read.")
         }
         return design

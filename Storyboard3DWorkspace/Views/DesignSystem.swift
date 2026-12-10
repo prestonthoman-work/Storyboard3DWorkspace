@@ -8,6 +8,10 @@ import SwiftUI
 /// Shared measurements, so every panel lines up the same way.
 enum UI {
     static let panelSize = CGSize(width: 560, height: 740)
+    /// Compose Shot widens the panel so the live preview and its controls sit side by side.
+    static let composePanelSize = CGSize(width: 1080, height: 740)
+    static let composePreviewColumnWidth: CGFloat = 600
+    static let composeColumnSpacing: CGFloat = 18
     static let corner: CGFloat = 22
     static let smallCorner: CGFloat = 14
     static let sectionSpacing: CGFloat = 14

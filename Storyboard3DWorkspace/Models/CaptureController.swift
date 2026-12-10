@@ -33,14 +33,11 @@ final class CaptureController {
 
     // MARK: Settings
 
-    var lens: CaptureLens = .standard {
-        didSet { refreshViewfinder() }
-    }
+    /// The lens and frame shape follow the shot camera (`AppModel` keeps them in step).
+    var lens: CaptureLens = .standard
 
     /// Frame shape, lens blur, and film grade for new captures.
-    var look: CaptureLook = .standard {
-        didSet { if look != oldValue { refreshViewfinder() } }
-    }
+    var look: CaptureLook = .standard
 
     var lighting: LightingPreset = .studio {
         didSet { if lighting != oldValue { refreshLightingPreview() } }
@@ -60,18 +57,19 @@ final class CaptureController {
         didSet { if isSpaceOpen != oldValue { refreshLightingPreview() } }
     }
 
-    private func refreshViewfinder() {
-        workspace.setViewfinder(lens: lens, format: look.format)
-    }
+    /// Where photos are taken from: the shot camera, in the room. The lighting preview aims its
+    /// lights from here so the set in the headset is lit the way the photo will be.
+    @ObservationIgnored var shotCamera: (() -> CaptureCamera)?
 
     /// Applies (or removes) the in-headset lighting preview to match the settings.
     func refreshLightingPreview() {
         let preset = isLightingPreviewOn && isSpaceOpen ? lighting : nil
-        let camera = viewerCamera()
+        let camera = shotCamera?() ?? viewerCamera()
         Task { await workspace.setLightingPreview(preset, camera: camera) }
     }
 
-    /// A camera where the viewer is standing, looking where they look.
+    /// A camera where the viewer is standing, looking where they look. Used once by Use My
+    /// View to place the shot camera; photos never follow the viewer's head.
     func viewerCamera() -> CaptureCamera {
         if let head = SpatialTrackingService.shared.viewerTransform {
             return .level(fromHead: head, lens: lens)
@@ -100,13 +98,16 @@ final class CaptureController {
 
     // MARK: Self-timer
 
-    /// Counts down 3, 2, 1 (giving the viewer time to look away from the panel and back at
-    /// their scene), then runs `shutter`.
-    func startCountdown(then shutter: @escaping @MainActor () async -> Void) {
+    /// Counts down (`seconds`, 3, 2, 1) then runs `shutter`. With 0 seconds it fires right
+    /// away: the shot camera holds still on its own, so nobody needs to look back at the set.
+    func startCountdown(seconds: Int = 0, then shutter: @escaping @MainActor () async -> Void) {
         guard !isBusy else { return }
         status = nil
+        // With no timer the shutter is firing from this moment, so a second press can't start
+        // another photo before this one's task begins.
+        if seconds <= 0 { isShutterFiring = true }
         countdownTask = Task { [weak self] in
-            for remaining in [3, 2, 1] {
+            for remaining in stride(from: seconds, through: 1, by: -1) {
                 self?.countdown = remaining
                 self?.workspace.playInterfaceSound(.tick, gain: -12)
                 try? await Task.sleep(for: .seconds(1))
@@ -117,6 +118,12 @@ final class CaptureController {
             self?.isShutterFiring = true
             self?.countdown = nil
             try? await Task.sleep(for: .milliseconds(50))
+            // Cancelled in that frame (Done, Customize, a demo step): no photo after all. With no
+            // timer the loop above never runs, so this is the only cancellation check.
+            if Task.isCancelled {
+                self?.isShutterFiring = false
+                return
+            }
             await shutter()
             self?.isShutterFiring = false
         }
@@ -137,50 +144,51 @@ final class CaptureController {
         let lens: CaptureLens
         let lighting: LightingPreset
         let look: CaptureLook
-        /// Where the backdrop was, so this exact shot can be rendered again later.
-        let backdropPose: CodableTransform
     }
 
-    /// Photographs the scene as it is now, from where the viewer stands, with the current
-    /// settings: a flash and shutter sound, then the render.
-    func shoot(background: CGImage) async throws -> Shot {
+    /// Photographs the scene as it is now, from the shot camera (`camera`, in the room), with
+    /// the current lighting and look: a flash and shutter sound, then the render. The backdrop
+    /// goes straight behind the set as the camera sees it, exactly as in the live preview.
+    /// The scene is copied before anything else happens, so the photo is exactly the moment
+    /// the shutter fired.
+    func shoot(from camera: CaptureCamera, backdrop: CompositionRenderer.Backdrop) async throws -> Shot {
         isRendering = true
         defer { isRendering = false }
-        let camera = viewerCamera()
-        workspace.flashViewfinder()
+        let snapshot = CompositionRenderer.snapshot(of: workspace.baseAnchor)
+        let lighting = lighting, look = look
+        workspace.shotCameraRig.flashShutter()
         workspace.playInterfaceSound(.shutter, gain: -4)
-        let backdropPose = CodableTransform(Transform(matrix: workspace.backdrop.transformMatrix(relativeTo: nil)))
-        let image = try await CompositionRenderer().render(
-            snapshot: CompositionRenderer.snapshot(of: workspace.baseAnchor),
-            backdrop: workspace.backdrop, backdropPose: nil, background: background,
-            camera: camera, lighting: lighting, look: look)
-        return Shot(image: image, camera: camera, lens: lens, lighting: lighting, look: look, backdropPose: backdropPose)
+        let image = try await CompositionRenderer().render(snapshot: snapshot, backdrop: backdrop, camera: camera,
+                                                           lighting: lighting, look: look)
+        return Shot(image: image, camera: camera, lens: camera.lens, lighting: lighting, look: look)
     }
 
     /// Re-shoots a saved angle of a posed scene (from `WorkspaceScene.snapshot(at:)`) with the
     /// current lens, lighting, and look.
-    func retake(_ snapshot: Entity, from camera: CaptureCamera, backdropPose: Transform?,
-                background: CGImage) async throws -> (image: CGImage, camera: CaptureCamera) {
+    /// - Parameters:
+    ///   - backdrop: The backdrop (with its old room pose, for a photo taken from the viewer's head).
+    ///   - look: Overrides the current look (a shot-camera photo keeps its shot's frame shape).
+    ///   - keepsLens: Use the camera's own lens rather than the current one.
+    func retake(_ snapshot: Entity, from camera: CaptureCamera, backdrop: CompositionRenderer.Backdrop,
+                look: CaptureLook? = nil, keepsLens: Bool = false) async throws -> (image: CGImage, camera: CaptureCamera) {
         isRendering = true
         defer { isRendering = false }
         var camera = camera
-        camera.lens = lens
-        let image = try await CompositionRenderer().render(
-            snapshot: snapshot, backdrop: workspace.backdrop, backdropPose: backdropPose,
-            background: background, camera: camera, lighting: lighting, look: look)
+        if !keepsLens { camera.lens = lens }
+        let image = try await CompositionRenderer().render(snapshot: snapshot, backdrop: backdrop, camera: camera,
+                                                           lighting: lighting, look: look ?? self.look)
         return (image, camera)
     }
 
-    /// A small render from where the viewer stands with the current settings, so lens blur
-    /// and the frame shape can be checked before taking the photo. Nil if it can't render.
-    func renderPreview(background: CGImage) async -> UIImage? {
+    /// A small full-quality render from the shot camera (including lens blur, which the live
+    /// preview leaves out). Nil if it can't render.
+    func renderPreview(from camera: CaptureCamera, backdrop: CompositionRenderer.Backdrop) async -> UIImage? {
         guard !isRenderingPreview else { return nil }
         isRenderingPreview = true
         defer { isRenderingPreview = false }
         let image = try? await CompositionRenderer().render(
-            snapshot: CompositionRenderer.snapshot(of: workspace.baseAnchor),
-            backdrop: workspace.backdrop, backdropPose: nil, background: background,
-            camera: viewerCamera(), lighting: lighting, look: look,
+            snapshot: CompositionRenderer.snapshot(of: workspace.baseAnchor), backdrop: backdrop,
+            camera: camera, lighting: lighting, look: look,
             width: CompositionRenderer.previewWidth, height: CompositionRenderer.previewHeight)
         return image.map(UIImage.init(cgImage:))
     }

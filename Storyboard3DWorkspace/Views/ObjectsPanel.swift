@@ -51,7 +51,7 @@ struct ObjectsPanel: View {
                         }
                         .disabled(!appModel.canAddObjects)
                         .opacity(appModel.canAddObjects ? 1 : 0.5)
-                        ClaudeKeyButton()
+                        ClaudeKeyButton(generates: "Objects")
                     }
 
                     PanelSection("In Scene", symbol: "cube") {
@@ -398,73 +398,6 @@ private struct ModelImportButton: View {
             if case .success(let url) = result {
                 Task { await appModel.importModel(from: url) }
             }
-        }
-    }
-}
-
-/// Adds, replaces or removes the Claude API key used to generate objects from prompts.
-private struct ClaudeKeyButton: View {
-    @Environment(AppModel.self) private var appModel
-    @State private var isEditing = false
-    @State private var key = ""
-    @State private var problem: String?
-    @State private var isChecking = false
-
-    var body: some View {
-        Button {
-            key = ""
-            problem = nil
-            isEditing = true
-        } label: {
-            Label(appModel.isSampleMode ? "Connect Claude to Generate Objects" : "Claude API Key",
-                  systemImage: "key")
-        }
-        .buttonStyle(.bordered)
-        .controlSize(appModel.isSampleMode ? .regular : .small)
-        .sheet(isPresented: $isEditing) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Claude API Key").font(.title2.bold())
-                Text("With an Anthropic API key, prompts like “a park bench” are designed by Claude from simple shapes. Each object is a separate request billed to your Anthropic account. The key is stored in this device's Keychain.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                SecureField("sk-ant-…", text: $key)
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if let problem {
-                    StatusMessage(problem, kind: .error)
-                }
-                HStack {
-                    if appModel.hasSavedClaudeKey {
-                        Button("Remove Key", role: .destructive) {
-                            appModel.removeClaudeKey()
-                            isEditing = false
-                        }
-                    }
-                    Spacer()
-                    Button("Cancel") { isEditing = false }
-                    Button {
-                        Task {
-                            isChecking = true
-                            let result = await appModel.connectClaude(key: key)
-                            isChecking = false
-                            problem = result.message
-                            if result.saved && result.message == nil { isEditing = false }
-                        }
-                    } label: {
-                        if isChecking {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Connect")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isChecking || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(32)
-            .frame(width: 520)
         }
     }
 }

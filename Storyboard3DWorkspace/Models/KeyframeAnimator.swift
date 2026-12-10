@@ -164,6 +164,25 @@ final class KeyframeAnimator {
         applyPlayhead()
     }
 
+    /// Saves a camera composition into a shot. Doesn't move anything in the set.
+    func setShot(_ shot: ShotCamera?, for id: Keyframe.ID) {
+        timeline.setShot(shot, for: id)
+    }
+
+    func setCameraMoves(_ moves: Bool, for id: Keyframe.ID) {
+        timeline.setCameraMoves(moves, for: id)
+    }
+
+    /// Gives every shot without a composition one (projects saved before shot cameras).
+    @discardableResult
+    func fillMissingShots(_ makeShot: (Keyframe) -> ShotCamera) -> Bool {
+        timeline.fillMissingShots(makeShot)
+    }
+
+    /// Called whenever the set is posed for the playhead (selecting, scrubbing, playing), with
+    /// the shot camera the timeline has there, so the camera can follow.
+    @ObservationIgnored var onPlayheadApplied: ((ShotCamera?) -> Void)?
+
     /// A deleted object leaves every keyframe.
     /// - Returns: The keyframes that contained it.
     func removeObject(_ objectID: ObjectID) -> [Keyframe.ID] {
@@ -307,6 +326,7 @@ final class KeyframeAnimator {
         if reached != playingKeyframeID { playingKeyframeID = reached }
         scene.apply(timeline.poses(at: playhead, walkers: walkers), characterPoses: timeline.characterPoses(at: playhead, walkers: walkers),
                     keyframedObjects: timeline.keyframedObjectIDs, holds: timeline.heldProps(at: playhead))
+        onPlayheadApplied?(timeline.shot(at: playhead))
     }
 }
 

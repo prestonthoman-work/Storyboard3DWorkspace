@@ -3,18 +3,16 @@
 //  Storyboard3DWorkspace
 //
 
-import PhotosUI
 import SwiftUI
 
-/// Everything that frames the scene: what the base is made of, how big it is, and the
-/// backdrop behind it. (The base finds a table by itself.)
+/// What the base is made of and how big it is. (The base finds a table by itself. Each shot's
+/// photographic background is chosen in Compose Shot.)
 struct SetPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UI.sectionSpacing) {
             PanelScroll {
-                LockableSection { SurfaceSection() }
+                SurfaceSection()
                 LockableSection { SizeSection() }
-                BackdropSection()
             }
 
             HintRow(hints: [
@@ -44,6 +42,16 @@ private struct SurfaceSection: View {
 
     var body: some View {
         PanelSection("Surface", symbol: "square.3.layers.3d") {
+            LockableSection { surfaceControls }
+            // Outside the lock, like the Objects tab: the key isn't part of the scene.
+            ClaudeKeyButton(generates: "Bases")
+        }
+    }
+
+    @ViewBuilder private var surfaceControls: some View {
+        @Bindable var appModel = appModel
+
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 ForEach(BaseTemplate.allCases) { template in
                     TemplateTile(template: template,
@@ -54,6 +62,39 @@ private struct SurfaceSection: View {
                     }
                 }
             }
+
+            if case .generated = appModel.base.origin {
+                Label("Now: \(appModel.base.name)", systemImage: "sparkles")
+                    .font(.callout.weight(.semibold))
+            }
+
+            PromptField(placeholder: appModel.isSampleMode ? "Or describe one, like desert dunes"
+                                                           : "Or describe one, like a snowy forest clearing",
+                        text: $appModel.basePrompt,
+                        isWorking: appModel.isGeneratingBase,
+                        canSubmit: appModel.canGenerateBase) {
+                generate()
+            }
+
+            if let error = appModel.baseError {
+                HStack(alignment: .top, spacing: 10) {
+                    StatusMessage(error, kind: .error)
+                    Button("Try Again", systemImage: "arrow.clockwise") { generate() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!appModel.canGenerateBase)
+                }
+            } else if let note = appModel.baseNote {
+                StatusMessage(note)
+            }
+        }
+    }
+
+    private func generate() {
+        Task {
+            await appModel.generateBase()
+            // A new surface is a sign the base is where they want it, like choosing one.
+            if appModel.baseError == nil { appModel.confirmBase() }
         }
     }
 }
@@ -124,114 +165,6 @@ private struct SizeSection: View {
                         .help("Size the base to fit the table")
                 }
             }
-        }
-    }
-}
-
-// MARK: - Backdrop
-
-/// The image behind the scene: a preview, and where to get a new one.
-private struct BackdropSection: View {
-    @Environment(AppModel.self) private var appModel
-
-    @State private var photoSelection: PhotosPickerItem?
-    @State private var isImportingFile = false
-
-    var body: some View {
-        PanelSection("Backdrop", symbol: "photo") {
-            preview
-
-            HStack(spacing: 10) {
-                Button {
-                    Task { await appModel.useBuiltInSky() }
-                } label: {
-                    Label("Sky", systemImage: "cloud.sun")
-                        .frame(maxWidth: .infinity)
-                }
-
-                PhotosPicker(selection: $photoSelection, matching: .images) {
-                    Label("Photos", systemImage: "photo.on.rectangle")
-                        .frame(maxWidth: .infinity)
-                }
-
-                Button {
-                    isImportingFile = true
-                } label: {
-                    Label("Files", systemImage: "folder")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(appModel.isLoadingBackground)
-
-            if let error = appModel.backgroundError {
-                StatusMessage(error, kind: .error)
-            }
-
-            Divider()
-            Text("In the room").font(.callout.weight(.semibold))
-            BackdropVisibilityControl(showsTitle: false)
-        }
-        .onChange(of: photoSelection) { _, item in
-            guard let item else { return }
-            Task { await importPhoto(item) }
-        }
-        .fileImporter(isPresented: $isImportingFile, allowedContentTypes: [.image]) { result in
-            switch result {
-            case .success(let url):
-                Task { await appModel.importBackground(fileAt: url) }
-            case .failure(let error):
-                appModel.reportBackgroundError(error.localizedDescription)
-            }
-        }
-    }
-
-    private var preview: some View {
-        ZStack(alignment: .bottomLeading) {
-            RoundedRectangle(cornerRadius: UI.smallCorner, style: .continuous)
-                .fill(.quaternary)
-
-            if let background = appModel.background {
-                Image(uiImage: background.preview)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
-
-                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
-
-                HStack(alignment: .firstTextBaseline) {
-                    Text(background.name)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(background.source.label)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                .foregroundStyle(.white)
-                .padding(14)
-            }
-
-            if appModel.isLoadingBackground {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .frame(height: 150)
-        .clipShape(RoundedRectangle(cornerRadius: UI.smallCorner, style: .continuous))
-        .animation(.smooth, value: appModel.background?.name)
-    }
-
-    private func importPhoto(_ item: PhotosPickerItem) async {
-        defer { photoSelection = nil }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else {
-                appModel.reportBackgroundError("That photo couldn't be loaded.")
-                return
-            }
-            await appModel.importBackground(data: data, name: "Photo", source: .photos)
-        } catch {
-            appModel.reportBackgroundError("That photo couldn't be loaded.")
         }
     }
 }

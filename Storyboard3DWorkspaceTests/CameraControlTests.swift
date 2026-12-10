@@ -129,18 +129,16 @@ struct CameraControlTests {
         let near = UUID()
         scene.addChild(placedBox(near, size: 0.06, depth: 0.001, at: [-0.08, 0, -0.5]))
         scene.addChild(placedBox(UUID(), size: 0.12, depth: 0.001, at: [0.35, 0, -1.6]))
-        let backdrop = ModelEntity(mesh: .generatePlane(width: 1, height: 1), materials: [UnlitMaterial(color: .gray)])
-        backdrop.isEnabled = false
-        let background = solidImage(width: 64, height: 36, gray: 0.3)
+        let backdrop = CompositionRenderer.Backdrop(image: solidImage(width: 64, height: 36, gray: 0.3))
         let camera = CaptureCamera(position: .zero, orientation: simd_quatf(angle: 0, axis: [0, 1, 0]), lens: .normal)
 
         let renderer = CompositionRenderer()
         let snapshot = CompositionRenderer.snapshot(of: scene)
-        let sharp = try await renderer.render(snapshot: snapshot, backdrop: backdrop, backdropPose: nil, background: background,
+        let sharp = try await renderer.render(snapshot: snapshot, backdrop: backdrop,
                                               camera: camera, lighting: .studio, look: CaptureLook(isFilmGraded: false))
         var blurredLook = CaptureLook(isFilmGraded: false)
         blurredLook.depthOfField = DepthOfField(fStop: 2.8, focusObject: near)
-        let blurred = try await renderer.render(snapshot: snapshot, backdrop: backdrop, backdropPose: nil, background: background,
+        let blurred = try await renderer.render(snapshot: snapshot, backdrop: backdrop,
                                                 camera: camera, lighting: .studio, look: blurredLook)
         #expect(blurred.width == CompositionRenderer.outputWidth && blurred.height == CompositionRenderer.outputHeight)
 

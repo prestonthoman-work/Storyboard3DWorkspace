@@ -10,9 +10,9 @@ import UIKit
 ///
 /// Layout, one folder per project under `Projects/<id>/`:
 /// - `info.json`: name, last edited, and cover photo, for the project list
-/// - `project.json`: the `ProjectState`, the lens, and which backdrop is in use
+/// - `project.json`: the `ProjectState`, the lens, the project's default backdrop, and its imported backdrops
 /// - `photos/<id>.jpg` and `photos/<id>-thumb.jpg`: each photo and its thumbnail
-/// - `backdrop-<id>.jpg`: an imported backdrop image (the built-in sky isn't stored)
+/// - `backdrop-<id>.jpg`: each imported backdrop image (the built-in sky and tones aren't stored)
 /// - `models/<id>.usdz`: each imported 3D model, named by its recipe's file ID
 enum ProjectStore {
     struct Info: Codable, Identifiable, Equatable {
@@ -39,7 +39,19 @@ enum ProjectStore {
         var captureLighting: LightingPreset?
         /// Optional so projects saved before looks existed still load.
         var captureLook: CaptureLook?
+        /// The backdrop for shots that haven't chosen their own. Before shots chose their own,
+        /// this was the project's only backdrop.
         var backdrop: Backdrop?
+        /// Every imported backdrop image the project keeps, newest first (each with a `fileID`).
+        /// Shots refer to them by file ID. Optional so older projects load.
+        var backdropImages: [Backdrop]? = nil
+
+        /// The file IDs of every stored backdrop image.
+        var backdropFileIDs: [UUID] {
+            var ids = (backdropImages ?? []).compactMap(\.fileID)
+            if let id = backdrop?.fileID, !ids.contains(id) { ids.append(id) }
+            return ids
+        }
     }
 
     struct LoadedProject {
@@ -48,7 +60,8 @@ enum ProjectStore {
         /// Photos listed in the project whose image files couldn't be read. They can't be
         /// shown, but callers should keep them in the saved file so they aren't erased.
         var missingPhotos: [ProjectState.Photo] = []
-        var backdropImage: CGImage?
+        /// Each stored backdrop image that could be read, by file ID.
+        var backdropImages: [UUID: CGImage] = [:]
     }
 
     /// Where projects live. Tests point this at a temporary folder so they never touch
@@ -152,7 +165,9 @@ enum ProjectStore {
 
     /// Writes a project. Image files are written only when missing, and files for photos
     /// or backdrops no longer in the project are removed.
-    static func save(_ info: Info, project: SavedProject, photos: [CapturedPhoto], backdropImage: CGImage?) throws {
+    /// - Parameter backdropImages: Imported backdrop images by file ID; only ones not yet on
+    ///   disk are written.
+    static func save(_ info: Info, project: SavedProject, photos: [CapturedPhoto], backdropImages: [UUID: CGImage]) throws {
         let files = FileManager.default
         let id = info.id
         try files.createDirectory(at: photosFolder(id), withIntermediateDirectories: true)
@@ -179,14 +194,15 @@ enum ProjectStore {
             try? files.removeItem(at: photosFolder(id).appending(path: name))
         }
 
-        let backdropName = project.backdrop?.fileID.map { backdropFile(id, $0).lastPathComponent }
-        if let fileID = project.backdrop?.fileID, let backdropImage,
-           !files.fileExists(atPath: backdropFile(id, fileID).path(percentEncoded: false)),
-           let data = UIImage(cgImage: backdropImage).jpegData(compressionQuality: 0.9) {
+        let backdropNames = Set(project.backdropFileIDs.map { backdropFile(id, $0).lastPathComponent })
+        for fileID in project.backdropFileIDs {
+            guard let image = backdropImages[fileID],
+                  !files.fileExists(atPath: backdropFile(id, fileID).path(percentEncoded: false)),
+                  let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.9) else { continue }
             try data.write(to: backdropFile(id, fileID), options: .atomic)
         }
         for name in (try? files.contentsOfDirectory(atPath: folder(id).path(percentEncoded: false))) ?? []
-        where name.hasPrefix("backdrop-") && name != backdropName {
+        where name.hasPrefix("backdrop-") && !backdropNames.contains(name) {
             try? files.removeItem(at: folder(id).appending(path: name))
         }
 
@@ -245,13 +261,16 @@ enum ProjectStore {
             return CapturedPhoto(id: entry.id, takenAt: entry.takenAt, lens: entry.lens,
                                  jpegData: jpeg, thumbnail: thumbnail, assignment: entry.assignment,
                                  camera: entry.camera, lighting: entry.lighting ?? .studio,
-                                 look: entry.look ?? .plain, backdropPose: entry.backdropPose)
+                                 look: entry.look ?? .plain, backdropPose: entry.backdropPose, shot: entry.shot)
         }
 
-        let backdropImage = saved.backdrop?.fileID
-            .flatMap { try? Data(contentsOf: backdropFile(project, $0)) }
-            .flatMap { UIImage(data: $0)?.cgImage }
+        var backdropImages: [UUID: CGImage] = [:]
+        for fileID in saved.backdropFileIDs {
+            if let image = (try? Data(contentsOf: backdropFile(project, fileID))).flatMap({ UIImage(data: $0)?.cgImage }) {
+                backdropImages[fileID] = image
+            }
+        }
 
-        return LoadedProject(saved: saved, photos: photos, missingPhotos: missing, backdropImage: backdropImage)
+        return LoadedProject(saved: saved, photos: photos, missingPhotos: missing, backdropImages: backdropImages)
     }
 }

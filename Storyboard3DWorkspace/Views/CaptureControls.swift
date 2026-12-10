@@ -5,8 +5,8 @@
 
 import SwiftUI
 
-/// Lighting and camera (lens, format, depth of field, film grade), shared by the Animate and
-/// Camera tabs. Photos are taken with the one shutter, under the control panel.
+/// Lighting and the advanced camera settings (any focal length, every frame shape, depth of
+/// field, film grade), under Lighting & More while composing a shot.
 struct CaptureControls: View {
     @Environment(AppModel.self) private var appModel
     @State private var isShowingCameraSettings = false
@@ -31,7 +31,6 @@ struct CaptureControls: View {
             } label: {
                 Label(appModel.captureLighting.name, systemImage: appModel.captureLighting.symbol)
             }
-            .disabled(appModel.captureCountdown != nil)
             .help("Lighting for the captured photo")
 
             Button {
@@ -40,7 +39,6 @@ struct CaptureControls: View {
                 Label(cameraSummary, systemImage: "camera.aperture")
                     .monospacedDigit()
             }
-            .disabled(appModel.captureCountdown != nil)
             .help("Lens, frame shape, depth of field, and film grade")
             .popover(isPresented: $isShowingCameraSettings, arrowEdge: .bottom) {
                 CameraSettings()
@@ -49,7 +47,6 @@ struct CaptureControls: View {
 
             Spacer(minLength: 0)
         }
-        .animation(.snappy, value: appModel.captureCountdown == nil)
     }
 }
 
@@ -90,13 +87,21 @@ private struct CameraSettings: View {
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
                 }
+                // Lens and frame are part of the shot camera, so each change is its own undo step
+                // (a whole slider drag undoes at once), as in Compose Shot's Lens & Frame.
                 Slider(value: logFocalLength,
-                       in: log(Double(CaptureLens.range.lowerBound))...log(Double(CaptureLens.range.upperBound)))
+                       in: log(Double(CaptureLens.range.lowerBound))...log(Double(CaptureLens.range.upperBound))) { editing in
+                    if editing { appModel.beginShotCameraEdit() }
+                }
                     .accessibilityLabel("Focal length")
                     .accessibilityValue(appModel.captureLens.label)
                 HStack(spacing: 6) {
                     ForEach(CaptureLens.presets) { lens in
-                        Button("\(lens.focalLength)") { appModel.captureLens = lens }
+                        Button("\(lens.focalLength)") {
+                            guard lens != appModel.captureLens else { return }
+                            appModel.beginShotCameraEdit()
+                            appModel.captureLens = lens
+                        }
                             .buttonStyle(.bordered)
                             .tint(lens == appModel.captureLens ? .accentColor : nil)
                             .controlSize(.small)
@@ -105,7 +110,13 @@ private struct CameraSettings: View {
                 }
             }
 
-            Picker("Frame", selection: $appModel.captureLook.format) {
+            Picker("Frame", selection: Binding(
+                get: { appModel.captureLook.format },
+                set: { format in
+                    guard format != appModel.captureLook.format else { return }
+                    appModel.beginShotCameraEdit()
+                    appModel.captureLook.format = format
+                })) {
                 ForEach(FrameFormat.allCases) { format in
                     Text("\(format.name)  \(format.label)").tag(format)
                 }
@@ -133,7 +144,7 @@ private struct CameraSettings: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    Text("Shows in photos and slideshows, not in the live viewfinder. Turn it on for the animatic in Export.")
+                    Text("Shows in photos and slideshows, not in the live preview. Turn it on for the animatic in Export.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -149,12 +160,12 @@ private struct CameraSettings: View {
                     if appModel.isRenderingPreview {
                         Label("Rendering…", systemImage: "hourglass")
                     } else {
-                        Label(preview == nil ? "Preview Shot" : "Update Preview", systemImage: "eye")
+                        Label(preview == nil ? "Full-Quality Preview" : "Update Preview", systemImage: "eye")
                     }
                 }
                 .buttonStyle(.bordered)
                 .disabled(appModel.isRenderingPreview || appModel.background == nil)
-                .help("A quick render from where you stand, with these settings")
+                .help("A full-quality render from the shot camera with these settings, including depth of field")
                 if let preview {
                     Image(uiImage: preview)
                         .resizable()
@@ -195,7 +206,15 @@ struct CaptureStatusLine: View {
         case .saved:
             StatusMessage("Saved to Photos", kind: .success)
         case .failed(let message):
-            StatusMessage(message, kind: .error)
+            HStack(spacing: 10) {
+                StatusMessage(message, kind: .error)
+                // The composition is kept, so the same shot can be tried again as framed.
+                Button("Try Again", systemImage: "arrow.clockwise") { appModel.startCapture() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!appModel.canCapture)
+                    .fixedSize()
+            }
         case nil:
             EmptyView()
         }

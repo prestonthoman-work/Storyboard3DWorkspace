@@ -6,13 +6,15 @@
 import Foundation
 import simd
 
-/// A camera move through the keyframes: each keyframe's photo angle is a stop, and the
-/// camera glides between them with the same easing the objects use. Keyframes without a
-/// photo hold the camera where it was.
+/// A camera move through the keyframes: each keyframe's shot camera is a stop. The camera
+/// cuts from one stop to the next unless a stop asks to glide, using the same easing the
+/// objects use.
 struct CameraPath {
     struct Stop {
         let time: TimeInterval
         let camera: CaptureCamera
+        /// Glide to the next stop. When false the camera holds this framing, then cuts.
+        var movesToNext = true
     }
 
     /// One frame's camera. `verticalFOV` changes smoothly between lenses; `camera.lens` is the
@@ -38,6 +40,7 @@ struct CameraPath {
 
         let from = stops[nextIndex - 1]
         let to = stops[nextIndex]
+        guard from.movesToNext else { return Frame(camera: from.camera, verticalFOV: from.camera.lens.verticalFOV) }
         let linear = Float((time - from.time) / (to.time - from.time))
         let eased = linear * linear * (3 - 2 * linear)
 

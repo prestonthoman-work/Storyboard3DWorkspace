@@ -21,10 +21,25 @@ private typealias PlatformColor = NSColor
 ///
 /// visionOS apps can't read the passthrough camera feed or screenshot their own immersive
 /// space, so capture builds a separate `RealityRenderer` scene: a copy of the base and its
-/// objects at their current poses, a copy of the backdrop exactly where the viewer sees
-/// it, studio lighting, and a camera placed at the viewer's head. Passthrough and app
-/// windows can't appear in the output because they never enter that scene.
+/// objects at their current poses, the backdrop image, studio lighting, and a camera placed
+/// where the shot camera stands. Passthrough, app windows, and editing aids (the shot
+/// camera's model and guides, selection rings, labels) can't appear in the output because
+/// they never enter that scene.
+///
+/// The backdrop exists only here: a plane built for each render, straight behind the set as
+/// the camera sees it and filling the frame, so it's always behind the subjects and never
+/// depends on where the viewer stands. Nothing in the room shows it.
 final class CompositionRenderer {
+    /// The photographic backdrop for a render.
+    struct Backdrop {
+        let image: CGImage
+        var framing: BackdropFraming = .centered
+        /// Only for re-shooting photos taken from the viewer's head before the shot camera:
+        /// where the old room backdrop stood when they were taken, so they re-render the same.
+        /// Nil for everything else.
+        var pose: Transform?
+    }
+
     enum RenderError: LocalizedError {
         case metalUnavailable
         case renderFailed
@@ -45,16 +60,14 @@ final class CompositionRenderer {
 
     /// - Parameters:
     ///   - scene: The base with its objects. Rendered at its current world pose.
-    ///   - backdrop: The live backdrop plane, copied at its current world pose.
-    ///   - background: The backdrop image, used if a frame-filling backdrop must be built instead.
+    ///   - backdrop: The image behind the set.
     ///   - camera: Where to render from.
     ///   - lighting: The lighting mood.
     ///   - look: Frame format and film grade applied after rendering.
-    func render(scene: Entity, backdrop: ModelEntity, background: CGImage,
-                camera captureCamera: CaptureCamera, lighting: LightingPreset = .studio,
-                look: CaptureLook = .plain) async throws -> CGImage {
-        try await render(snapshot: Self.snapshot(of: scene), backdrop: backdrop, backdropPose: nil,
-                         background: background, camera: captureCamera, lighting: lighting, look: look)
+    func render(scene: Entity, backdrop: Backdrop, camera captureCamera: CaptureCamera,
+                lighting: LightingPreset = .studio, look: CaptureLook = .plain) async throws -> CGImage {
+        try await render(snapshot: Self.snapshot(of: scene), backdrop: backdrop, camera: captureCamera,
+                         lighting: lighting, look: look)
     }
 
     /// A render-ready copy of the staged scene at its current world pose, minus
@@ -81,11 +94,10 @@ final class CompositionRenderer {
 
     /// - Parameters:
     ///   - snapshot: From `snapshot(of:)`. Not modified, so it can be rendered again.
-    ///   - backdropPose: Where to put the backdrop; nil uses the live backdrop's position.
+    ///   - backdrop: The image behind the set, and how it's framed.
     ///   - width: Output width in pixels; the preview uses a smaller size.
     ///   - height: Output height in pixels.
-    func render(snapshot: Entity, backdrop: ModelEntity, backdropPose: Transform?, background: CGImage,
-                camera captureCamera: CaptureCamera, lighting: LightingPreset,
+    func render(snapshot: Entity, backdrop: Backdrop, camera captureCamera: CaptureCamera, lighting: LightingPreset,
                 look: CaptureLook = .plain, width: Int? = nil, height: Int? = nil) async throws -> CGImage {
         let width = width ?? Self.outputWidth
         let height = height ?? Self.outputHeight
@@ -111,9 +123,7 @@ final class CompositionRenderer {
                                                         verticalFOV: captureCamera.lens.verticalFOV) }
 
         let backdropCopy = try await makeBackdrop(
-            live: backdrop,
-            image: background,
-            pose: backdropPose,
+            backdrop,
             camera: captureCamera,
             sceneCenter: center,
             sceneRadius: radius,
@@ -501,67 +511,77 @@ final class CompositionRenderer {
 
     // MARK: Backdrop
 
-    /// Copies the live backdrop so the image sits exactly where the viewer sees it. If its
-    /// edges would show inside the frame, it's enlarged around the point the camera looks
-    /// at, keeping that part of the image in place. If the camera doesn't face the backdrop
-    /// at all, a frame-filling plane is built behind the scene instead.
-    private func makeBackdrop(live: ModelEntity, image: CGImage, pose: Transform?, camera: CaptureCamera,
-                              sceneCenter: SIMD3<Float>, sceneRadius: Float, tint: SIMD3<Float>,
-                              texture cachedTexture: TextureResource? = nil, margin: Float = 0) async throws -> Entity {
-        if live.isEnabled, let mesh = live.model?.mesh {
-            let copy = live.clone(recursive: false)
-            // The copy must hold still: the live system would otherwise re-aim it in the render scene.
-            copy.components.remove(ViewerFacingBackdropComponent.self)
-            // The live plane may be faded out in the room between photos; the photo always shows it.
-            copy.components.remove(OpacityComponent.self)
-            copy.transform = pose ?? Transform(matrix: live.transformMatrix(relativeTo: nil))
-            if var material = copy.model?.materials.first as? UnlitMaterial {
-                material.color.tint = Self.color(tint)
-                copy.model?.materials = [material]
-            }
-            let halfSize = SIMD2(mesh.bounds.extents.x, mesh.bounds.extents.y) / 2
-
-            if let fitScale = Self.coverageScale(planeTransform: copy.transformMatrix(relativeTo: nil),
-                                                 halfSize: halfSize, camera: camera) {
-                let scale = margin > 0 ? fitScale * (1 + margin) : fitScale
-                if scale > 1 {
-                    // Grow around the point on the plane where the camera's center ray lands.
-                    let axisHit = Self.hit(direction: camera.orientation.act([0, 0, -1]), from: camera.position,
-                                           planeTransform: copy.transformMatrix(relativeTo: nil))!
-                    let world = copy.transformMatrix(relativeTo: nil)
-                    let hitWorld = world * SIMD4(axisHit.x, axisHit.y, 0, 1)
-                    let newCenter = SIMD3(hitWorld.x, hitWorld.y, hitWorld.z)
-                        + (copy.position - SIMD3(hitWorld.x, hitWorld.y, hitWorld.z)) * scale
-                    copy.scale = SIMD3(repeating: scale)
-                    copy.position = newCenter
-                }
-                return copy
-            }
-        }
-
-        // Fallback: a plane perpendicular to the camera, behind the scene, filling the frame.
+    /// The backdrop plane for one render: straight behind the set as the camera sees it,
+    /// perpendicular to the camera and filling the frame without stretching (cropping the
+    /// image's long side, then zooming and shifting as its framing says).
+    ///
+    /// A backdrop with a `pose` (re-shooting a photo taken from the viewer's head) goes back
+    /// where the room backdrop stood, enlarged around the point the camera looks at if its
+    /// edges would show; if the camera doesn't face it at all, the usual plane is built.
+    private func makeBackdrop(_ backdrop: Backdrop, camera: CaptureCamera, sceneCenter: SIMD3<Float>,
+                              sceneRadius: Float, tint: SIMD3<Float>, texture cachedTexture: TextureResource? = nil,
+                              margin: Float = 0) async throws -> Entity {
+        let image = backdrop.image
         let texture: TextureResource
         if let cachedTexture {
             texture = cachedTexture
         } else {
             texture = try await TextureResource(image: image, withName: nil, options: .init(semantic: .color))
         }
+        // Unlit and not tone-mapped, so the image shows its true colors like a printed backdrop.
         var material = UnlitMaterial(applyPostProcessToneMap: false)
         material.color = .init(tint: Self.color(tint), texture: .init(texture))
+        let imageAspect = Float(image.width) / Float(max(image.height, 1))
+
+        if let pose = backdrop.pose {
+            let size = BackdropLayout.size(forAspect: imageAspect)
+            let plane = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [material])
+            plane.transform = pose
+            if let fitScale = Self.coverageScale(planeTransform: plane.transformMatrix(relativeTo: nil),
+                                                 halfSize: size / 2, camera: camera) {
+                let scale = margin > 0 ? fitScale * (1 + margin) : fitScale
+                if scale > 1 {
+                    // Grow around the point on the plane where the camera's center ray lands.
+                    let axisHit = Self.hit(direction: camera.orientation.act([0, 0, -1]), from: camera.position,
+                                           planeTransform: plane.transformMatrix(relativeTo: nil))!
+                    let world = plane.transformMatrix(relativeTo: nil)
+                    let hitWorld = world * SIMD4(axisHit.x, axisHit.y, 0, 1)
+                    let newCenter = SIMD3(hitWorld.x, hitWorld.y, hitWorld.z)
+                        + (plane.position - SIMD3(hitWorld.x, hitWorld.y, hitWorld.z)) * scale
+                    plane.scale = SIMD3(repeating: scale)
+                    plane.position = newCenter
+                }
+                return plane
+            }
+        }
 
         let forward = camera.orientation.act([0, 0, -1])
         let depth = max(simd_dot(sceneCenter - camera.position, forward), 0.2) + sceneRadius + BackdropLayout.gapBehindTarget
-        let frameHeight = 2 * depth * tan(camera.lens.verticalFOV / 2) * (1.02 + margin)
-        let frameWidth = frameHeight * CaptureLens.aspect
-        let imageAspect = Float(image.width) / Float(max(image.height, 1))
-        let size: SIMD2<Float> = imageAspect > CaptureLens.aspect
-            ? [frameHeight * imageAspect, frameHeight]
-            : [frameWidth, frameWidth / imageAspect]
-
-        let plane = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [material])
-        plane.position = camera.position + forward * depth
+        let placement = Self.backdropPlacement(depth: depth, verticalFOV: camera.lens.verticalFOV, imageAspect: imageAspect,
+                                               margin: margin, framing: backdrop.framing)
+        let plane = ModelEntity(mesh: .generatePlane(width: placement.size.x, height: placement.size.y), materials: [material])
         plane.orientation = camera.orientation
+        plane.position = camera.position + forward * depth
+            + camera.orientation.act(SIMD3(placement.offset.x, placement.offset.y, 0))
         return plane
+    }
+
+    /// The size of a camera-facing backdrop plane `depth` meters away, and how far to move it
+    /// off the camera's center line (in the camera's right and up directions), so the image
+    /// covers the 16:9 frame (plus `margin`) at its own aspect ratio, zoomed and shifted as
+    /// `framing` says. The image's edges never show, whatever the framing.
+    static func backdropPlacement(depth: Float, verticalFOV: Float, imageAspect: Float, margin: Float,
+                                  framing: BackdropFraming) -> (size: SIMD2<Float>, offset: SIMD2<Float>) {
+        let frameHeight = 2 * depth * tan(verticalFOV / 2) * (1.02 + margin)
+        let frame = SIMD2(frameHeight * CaptureLens.aspect, frameHeight)
+        let aspect = max(imageAspect, 0.01)
+        let cover: SIMD2<Float> = aspect > CaptureLens.aspect ? [frame.y * aspect, frame.y] : [frame.x, frame.x / aspect]
+        let zoom = min(max(framing.zoom, ShotBackdrop.zoomRange.lowerBound), ShotBackdrop.zoomRange.upperBound)
+        let size = cover * zoom
+        // Showing more of the right (or top) of the image moves the plane left (or down).
+        let slack = (size - frame) / 2
+        let offset = -simd_clamp(framing.offset, SIMD2(repeating: -1), SIMD2(repeating: 1)) * slack
+        return (size, offset)
     }
 
     /// How much the plane must grow (about the camera's center-ray hit point) to fill
@@ -682,7 +702,9 @@ final class CompositionRenderer {
 
 extension CompositionRenderer {
     /// Renders many frames with one renderer, lighting environment, and target, for the
-    /// animatic. Setting those up is the slow part of a single render; here it happens once.
+    /// animatic and the live preview. Setting those up is the slow part of a single render;
+    /// here it happens once. The backdrop can change from frame to frame, and the lighting
+    /// and look can change in place, without building a new renderer.
     final class Sequence {
         private let base = CompositionRenderer()
         private let renderer: RealityRenderer
@@ -691,19 +713,21 @@ extension CompositionRenderer {
         private let camera = PerspectiveCamera()
         /// Holds each frame's scene, backdrop, and lights; emptied between frames.
         private let stage = Entity()
-        private let backdrop: ModelEntity
-        private let backdropPose: Transform?
-        private let background: CGImage
-        private let lighting: LightingPreset
-        private let look: CaptureLook
-        private var backgroundTexture: TextureResource?
+        /// The backdrop used when a frame doesn't name its own.
+        private let backdrop: Backdrop
+        private(set) var lighting: LightingPreset
+        /// Lens blur and film finish. Can change between frames.
+        var look: CaptureLook
+        /// Each backdrop image's texture, made once. The image is kept with it, so its identity
+        /// can't be reused by another image while it's cached.
+        private var textures: [ObjectIdentifier: (image: CGImage, texture: TextureResource)] = [:]
 
-        init(backdrop: ModelEntity, backdropPose: Transform?, background: CGImage, lighting: LightingPreset,
-             look: CaptureLook, width: Int, height: Int) async throws {
+        var width: Int { texture.width }
+        var height: Int { texture.height }
+
+        init(backdrop: Backdrop, lighting: LightingPreset, look: CaptureLook, width: Int, height: Int) async throws {
             guard let device = MTLCreateSystemDefaultDevice() else { throw RenderError.metalUnavailable }
             self.backdrop = backdrop
-            self.backdropPose = backdropPose
-            self.background = background
             self.lighting = lighting
             self.look = look
 
@@ -727,8 +751,30 @@ extension CompositionRenderer {
             output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture))
         }
 
-        /// - Parameter snapshot: From `CompositionRenderer.snapshot(of:)`; used directly, not copied.
-        func render(snapshot: Entity, frame: CameraPath.Frame) async throws -> CGImage {
+        /// Changes the lighting mood for the frames after this one (only the sky-to-ground
+        /// environment needs rebuilding; the lights are placed each frame).
+        func setLighting(_ lighting: LightingPreset) async throws {
+            guard lighting != self.lighting else { return }
+            renderer.lighting.resource = try await EnvironmentResource(
+                equirectangular: CompositionRenderer.makeEnvironment(for: lighting))
+            renderer.lighting.intensityExponent = lighting.environmentExposure
+            self.lighting = lighting
+        }
+
+        private func texture(for image: CGImage) async throws -> TextureResource {
+            let key = ObjectIdentifier(image)
+            if let cached = textures[key] { return cached.texture }
+            let made = try await TextureResource(image: image, withName: nil, options: .init(semantic: .color))
+            // A handful of backdrops at most; drop the oldest ones if many are tried in a row.
+            if textures.count >= 8 { textures.removeAll() }
+            textures[key] = (image, made)
+            return made
+        }
+
+        /// - Parameters:
+        ///   - snapshot: From `CompositionRenderer.snapshot(of:)`; used directly, not copied.
+        ///   - backdrop: This frame's backdrop; nil uses the one the sequence was made with.
+        func render(snapshot: Entity, frame: CameraPath.Frame, backdrop frameBackdrop: Backdrop? = nil) async throws -> CGImage {
             stage.children.removeAll()
 
             let bounds = snapshot.visualBounds(relativeTo: nil)
@@ -738,19 +784,16 @@ extension CompositionRenderer {
             camera.camera.fieldOfViewInDegrees = frame.verticalFOV * 180 / .pi
             camera.position = frame.camera.position
             camera.orientation = frame.camera.orientation
+            let look = look, lighting = lighting
             var lensPlan = look.depthOfField.map {
                 LensPlan($0, subject: snapshot, camera: frame.camera, verticalFOV: frame.verticalFOV,
                          sampleLimit: Self.animaticSampleLimit)
             }
 
-            if backgroundTexture == nil {
-                backgroundTexture = try await TextureResource(image: background, withName: nil,
-                                                              options: .init(semantic: .color))
-            }
+            let backdrop = frameBackdrop ?? self.backdrop
             let backdropCopy = try await base.makeBackdrop(
-                live: backdrop, image: background, pose: backdropPose, camera: frame.camera,
-                sceneCenter: center, sceneRadius: radius, tint: lighting.backdropTint, texture: backgroundTexture,
-                margin: lensPlan?.backdropMargin ?? 0)
+                backdrop, camera: frame.camera, sceneCenter: center, sceneRadius: radius, tint: lighting.backdropTint,
+                texture: try await texture(for: backdrop.image), margin: lensPlan?.backdropMargin ?? 0)
 
             stage.addChild(snapshot)
             stage.addChild(backdropCopy)
@@ -786,7 +829,6 @@ extension CompositionRenderer {
                 try await renderFrame()
                 image = try CompositionRenderer.makeImage(from: texture)
             }
-            let look = look, lighting = lighting
             return try await CompositionRenderer.offMain { FilmFinisher.finish(image, look: look, lighting: lighting) }
         }
 

@@ -103,6 +103,25 @@ extension SharedStateTests {
             #expect(app.base.name == "Grass")
         }
 
+        @Test func describingABaseReplacesItAsOneUndoStep() async throws {
+            let app = try await makeApp()
+            #expect(!app.canGenerateBase)
+            app.basePrompt = "desert dunes"
+            #expect(app.canGenerateBase)
+            await app.generateBase()
+            // Tests match prompts like sample mode: "desert" picks the Sand surface.
+            #expect(app.base.name == "Sand" && app.base.origin == .template(.sand))
+            #expect(app.baseNote != nil && app.baseError == nil)
+            app.undo()
+            #expect(app.base.name == "Grass")
+
+            // A locked scene keeps its base.
+            app.toggleSceneLock()
+            #expect(!app.canGenerateBase)
+            await app.generateBase()
+            #expect(app.base.name == "Grass")
+        }
+
         /// Undo used to put a floating set back at its starting spot, wherever it had been
         /// slid to (in the Simulator it looked like the set vanished).
         @Test func undoLeavesAMovedSetWhereItIs() async throws {
@@ -315,7 +334,7 @@ extension SharedStateTests {
 
         @Test func changingAKeyframeRerendersItsPhotosFromTheSavedAngle() async throws {
             let app = try await makeApp()
-            await app.useBuiltInSky()
+            await app.prepareBuiltInSky()
             let preference = app.keepPhotosInSync
             app.keepPhotosInSync = true
             defer { app.keepPhotosInSync = preference }
@@ -344,7 +363,7 @@ extension SharedStateTests {
 
         @Test func retakeShootsFromTheSameSpotWithTheCurrentSettings() async throws {
             let app = try await makeApp()
-            await app.useBuiltInSky()
+            await app.prepareBuiltInSky()
             _ = try await addObject("house", to: app)
             app.addKeyframe()
             let keyframe = try #require(app.animator.selectedKeyframeID)

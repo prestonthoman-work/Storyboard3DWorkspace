@@ -90,7 +90,7 @@ private struct PlayButton: View {
     var body: some View {
         let animator = appModel.animator
         Button {
-            animator.togglePlayback()
+            appModel.togglePlayback()
         } label: {
             Label(animator.isPlaying ? "Pause" : "Play", systemImage: animator.isPlaying ? "pause.fill" : "play.fill")
                 .frame(minWidth: 76)

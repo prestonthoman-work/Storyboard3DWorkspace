@@ -13,6 +13,13 @@ struct ContentView: View {
     /// The launch logo is on screen. It plays once per launch, over the projects panel.
     @State private var showsLaunchLogo = false
 
+    /// Composing a shot in the workspace: the panel widens so the preview sits beside its controls.
+    private var isComposing: Bool {
+        appModel.immersiveSpaceState == .open && appModel.isComposingShot && !appModel.isCustomizing
+    }
+
+    private var panelSize: CGSize { isComposing ? UI.composePanelSize : UI.panelSize }
+
     var body: some View {
         Group {
             if appModel.immersiveSpaceState == .open {
@@ -21,7 +28,8 @@ struct ContentView: View {
                 ProjectsView()
             }
         }
-        .frame(width: UI.panelSize.width, height: UI.panelSize.height)
+        .frame(width: panelSize.width, height: panelSize.height)
+        .animation(.smooth(duration: 0.3), value: isComposing)
         .overlay {
             if showsLaunchLogo {
                 LaunchLogoOverlay { showsLaunchLogo = false }

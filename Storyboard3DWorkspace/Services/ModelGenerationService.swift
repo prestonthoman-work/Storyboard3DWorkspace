@@ -38,13 +38,15 @@ enum ModelRecipe: Codable, Equatable {
     /// An object a generation service designed from simple shapes, already fitted to the set.
     /// `color` repaints its main-body parts (nil for the colors it was generated with).
     case generatedObject(name: String, parts: [GeneratedPart], color: String?)
+    /// A base a generation service designed: its ground colors and scattered details.
+    case generatedBase(BaseDesign)
 
     /// The color name, for recipes that can be recolored.
     var colorName: String? {
         switch self {
         case .sampleObject(_, let color), .placeholder(let color), .character(_, let color, _),
              .generatedObject(_, _, let color): color
-        case .baseTemplate, .importedModel: nil
+        case .baseTemplate, .importedModel, .generatedBase: nil
         }
     }
 
@@ -52,7 +54,7 @@ enum ModelRecipe: Codable, Equatable {
         switch self {
         case .sampleObject, .placeholder, .character: true
         case .generatedObject(_, let parts, _): parts.contains(where: \.isMainBody)
-        case .baseTemplate, .importedModel: false
+        case .baseTemplate, .importedModel, .generatedBase: false
         }
     }
 
@@ -63,7 +65,7 @@ enum ModelRecipe: Codable, Equatable {
         case .placeholder: .placeholder(color: color)
         case .character(let kind, _, let proportions): .character(kind: kind, color: color, proportions: proportions)
         case .generatedObject(let name, let parts, _): .generatedObject(name: name, parts: parts, color: color)
-        case .baseTemplate, .importedModel: self
+        case .baseTemplate, .importedModel, .generatedBase: self
         }
     }
 

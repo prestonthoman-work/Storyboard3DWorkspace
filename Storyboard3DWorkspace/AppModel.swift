@@ -38,28 +38,34 @@ class AppModel {
 
     var customizeSection: CustomizeSection = .objects
 
-    /// Taking a photo: the viewfinder is up and the panel shows the camera. Started by Take
-    /// Photo, ended by Done (or by leaving the workspace).
-    private(set) var isTakingPhoto = false
+    /// Composing a shot: the shot camera is out in the set with its guides, the panel shows its
+    /// live preview and controls, and Take Photo photographs it. Started by Compose Shot, ended
+    /// by Done (or by leaving the workspace).
+    private(set) var isComposingShot = false
 
-    /// Take Photo: brings up the viewfinder for the selected shot. If the playhead is between
-    /// shots (or playing), the nearest shot is chosen first, so the photo always has a shot to go to.
-    func beginTakingPhoto() {
+    /// Compose Shot: brings out the shot camera for the selected shot. If the playhead is
+    /// between shots (or playing), the nearest shot is chosen first, so the photo always has a
+    /// shot to go to.
+    func beginComposingShot() {
         animator.pause()
         if animator.selectedKeyframeID == nil, let nearest = animator.timeline.keyframes.min(by: {
             abs($0.time - animator.playhead) < abs($1.time - animator.playhead)
         }) {
             selectKeyframe(nearest)
         }
-        isTakingPhoto = true
+        shotCameraNotice = nil
+        isComposingShot = true
+        refreshShotCameraPresentation()
     }
 
-    /// Done: puts the camera away. A countdown is cancelled; a photo that's already developing
-    /// finishes and is kept.
-    func finishTakingPhoto() {
+    /// Done: saves a changed composition into the selected shot and puts the camera away. A
+    /// countdown is cancelled; a photo that's already developing finishes and is kept.
+    func finishComposingShot() {
         cancelCapture()
-        isTakingPhoto = false
-        endPhotoWorkflowIfIdle()
+        if isShotChanged { updateSelectedShot() }
+        isComposingShot = false
+        shotCameraNotice = nil
+        refreshShotCameraPresentation()
     }
 
     /// The launch logo plays once each time the app is opened, not each time the projects
@@ -129,6 +135,22 @@ class AppModel {
         return ClaudeAPIKey.saved != nil
     }
 
+    /// Which Claude API key is in use, if any.
+    enum ClaudeKeyStatus: Equatable {
+        case none
+        /// Saved in this device's Keychain. `hint` is its last four characters.
+        case saved(hint: String)
+        /// From the Xcode scheme's ANTHROPIC_API_KEY.
+        case environment(hint: String)
+    }
+
+    var claudeKeyStatus: ClaudeKeyStatus {
+        _ = claudeKeyRevision
+        if let saved = ClaudeAPIKey.saved { return .saved(hint: ClaudeAPIKey.hint(for: saved)) }
+        if let environment = ClaudeAPIKey.environment { return .environment(hint: ClaudeAPIKey.hint(for: environment)) }
+        return .none
+    }
+
     /// Saves the Claude API key to the Keychain. Returns false if it couldn't be saved.
     func saveClaudeKey(_ key: String) -> Bool {
         defer { claudeKeyRevision += 1 }
@@ -160,9 +182,14 @@ class AppModel {
         self.poseEditor = PoseEditor(workspace: workspace)
         self.capture = CaptureController(workspace: workspace)
         self.photoSync = PhotoSyncController(workspace: workspace, photos: photos)
+        shotCamera = .standard(baseRadius: workspace.baseRadius)
+        workspace.shotCameraRig.setPose(shotCamera)
+        capture.shotCamera = { [unowned self] in self.workspace.captureCamera(for: self.shotCamera) }
+        animator.onPlayheadApplied = { [weak self] shot in self?.timelineShotApplied(shot) }
         workspace.setEyelinesVisible(showsEyelines)
-        // Before any backdrop image exists, so the first frame already honors the preference.
-        workspace.setBackdropShown(backdropVisibility.isVisible, animated: false)
+        // The room backdrop and its Always Show / Hide Between Photos preference are gone: the
+        // backdrop is only ever in the shot camera's picture now.
+        UserDefaults.standard.removeObject(forKey: "backdropVisibility")
         workspace.setBase(BaseTemplateBuilder.make(.grass), size: baseMeters)
         refreshProjects()
     }
@@ -277,6 +304,13 @@ class AppModel {
                 animator.setAction(shot.action, for: keyframe.id)
                 if shot.time > keyframe.time { _ = animator.retimeKeyframe(keyframe.id, to: shot.time) }
             }
+            // Each shot's camera: the starter's ready-made angle, else the standard view.
+            let angles = starter.photoAngles
+            for (index, keyframe) in animator.timeline.keyframes.enumerated() {
+                let shot = angles[index].map { ShotCamera.looking(from: $0.eye, at: $0.target, lens: $0.lens, format: captureLook.format) }
+                    ?? .standard(baseRadius: workspace.baseRadius, lens: captureLens, format: captureLook.format)
+                animator.setShot(shot, for: keyframe.id)
+            }
             if let first = animator.timeline.keyframes.first {
                 if let title = starter.sceneTitle { animator.setSceneTitle(title, forSceneContaining: first.id) }
                 animator.select(first)
@@ -301,6 +335,8 @@ class AppModel {
             }
             animator.addKeyframe()
             label(1, default: .wide)
+            animator.fillMissingShots { _ in .standard(baseRadius: self.workspace.baseRadius, lens: self.captureLens,
+                                                       format: self.captureLook.format) }
         }
         if starter.locksProps {
             lockedObjectIDs = Set(props)
@@ -441,10 +477,10 @@ class AppModel {
         resetToEmptyProject()
         currentProject = info
         isCustomizing = false
-        isTakingPhoto = false
+        isComposingShot = false
+        refreshShotCameraPresentation()
         saveError = nil
 
-        var restoredBackdrop: BackdropImage?
         if let loaded {
             missingPhotos = loaded.missingPhotos
             var notices: [String] = []
@@ -461,26 +497,19 @@ class AppModel {
             }
             projectNotice = notices.isEmpty ? nil : notices.joined(separator: " ")
             isRestoring = true
+            restoreBackdrops(loaded)
             photos.load(loaded.photos, primaries: loaded.saved.state.primaryPhotoIDs)
             captureLens = loaded.saved.captureLens
             captureLighting = loaded.saved.captureLighting ?? .studio
             captureLook = loaded.saved.captureLook ?? .standard
             isRestoring = false
             restore(loaded.saved.state)
-            if let backdrop = loaded.saved.backdrop, backdrop.source != .builtInSky, let image = loaded.backdropImage {
-                restoredBackdrop = BackdropImage(name: backdrop.name, source: backdrop.source, image: image)
-                backdropFileID = backdrop.fileID
-            }
         }
         // The previous project's models are no longer needed. They're kept until its objects
         // are cleared, in case anything rebuilt them while this project's models loaded.
         ImportedModels.keepOnly(usedModels)
 
-        if let restoredBackdrop {
-            await apply(restoredBackdrop, isRestoredFromDisk: true)
-        } else if background?.source != .builtInSky {
-            await useBuiltInSky()
-        }
+        await prepareBuiltInSky()
         hasUnsavedChanges = false
         refreshProjects()
         // An empty set has nothing to explore yet, so it opens ready to build.
@@ -515,7 +544,9 @@ class AppModel {
         redoStack.removeAll()
         selectedLibraryPhotoID = nil
         objectNote = nil
-        backdropFileID = nil
+        baseNote = nil
+        baseError = nil
+        backdrops.reset()
         missingPhotos = []
         projectNotice = nil
         isRestoring = true
@@ -554,9 +585,8 @@ class AppModel {
 
     func workspaceDidClose() {
         SceneFeedback.isEnabled = false
-        isTakingPhoto = false
-        backdropVisibility.photoWorkflowEnded()
-        refreshBackdropVisibility(animated: false)
+        isComposingShot = false
+        refreshShotCameraPresentation()
         Task { await workspace.setLightingPreview(nil, camera: viewerCamera()) }
         cancelCapture()
         saveNow()
@@ -616,7 +646,48 @@ class AppModel {
         workspace.setBase(BaseTemplateBuilder.make(template), size: baseMeters)
         base = BaseSummary(name: template.name, origin: .template(template))
         baseRecipe = .baseTemplate(template.rawValue)
+        baseNote = nil
+        baseError = nil
         documentChanged()
+    }
+
+    // MARK: Generating a base
+
+    var basePrompt = ""
+    private(set) var isGeneratingBase = false
+    private(set) var baseNote: String?
+    private(set) var baseError: String?
+
+    var canGenerateBase: Bool {
+        !isSceneLocked && !isGeneratingBase && !basePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Designs a base from the prompt (with Claude when a key is set up; otherwise the prompt
+    /// is matched to a built-in surface) and puts it under the set. One undo step.
+    func generateBase() async {
+        guard canGenerateBase else { return }
+        let prompt = basePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        isGeneratingBase = true
+        baseError = nil
+        defer { isGeneratingBase = false }
+
+        do {
+            let model = try await generationService.generateBase(prompt: prompt)
+            // The scene may have been locked while Claude was working.
+            guard !isSceneLocked else { return }
+            checkpoint()
+            workspace.setBase(model.entity, size: baseMeters)
+            if case .baseTemplate(let name) = model.recipe, let template = BaseTemplate(rawValue: name) {
+                base = BaseSummary(name: model.displayName, origin: .template(template))
+            } else {
+                base = BaseSummary(name: model.displayName, origin: .generated(model.source))
+            }
+            baseRecipe = model.recipe
+            baseNote = model.note
+            documentChanged()
+        } catch {
+            baseError = error.localizedDescription
+        }
     }
 
     // MARK: Objects
@@ -1648,20 +1719,32 @@ class AppModel {
         workspace.showSelection(on: selectedObjectID.flatMap { workspace.object(withID: $0) })
     }
 
-    // MARK: Background
+    // MARK: Backdrops
 
-    private(set) var background: BackdropImage?
+    /// The backdrops shots can use: the sky, neutral tones, and the project's imported images.
+    let backdrops = BackdropLibrary()
     private(set) var isLoadingBackground = false
     private(set) var backgroundError: String?
 
-    /// Identifies the stored copy of an imported backdrop; nil for the built-in sky.
-    @ObservationIgnored private var backdropFileID: UUID?
-    func loadDefaultBackgroundIfNeeded() async {
-        guard background == nil, !isLoadingBackground else { return }
-        await useBuiltInSky()
+    /// The current shot's backdrop as it renders (the project's, if the shot hasn't chosen
+    /// one). Nil only while the built-in sky is being painted.
+    var background: BackdropImage? { backdrops.resolve(shotCamera.backdrop)?.image }
+
+    /// The current shot's backdrop choice, with the project's filled in.
+    var currentBackdrop: ShotBackdrop { shotCamera.backdrop ?? ShotBackdrop(backdrops.projectDefault) }
+
+    /// The render input for a composition's backdrop (nil for the project's).
+    func renderBackdrop(for shot: ShotCamera?) -> CompositionRenderer.Backdrop? {
+        backdrops.renderBackdrop(for: shot?.backdrop)
     }
 
-    func useBuiltInSky() async {
+    func loadDefaultBackgroundIfNeeded() async {
+        await prepareBuiltInSky()
+    }
+
+    /// Paints the built-in sky once, so shots that use it (and the project default) can render.
+    func prepareBuiltInSky() async {
+        guard backdrops.sky == nil, !isLoadingBackground else { return }
         isLoadingBackground = true
         defer { isLoadingBackground = false }
 
@@ -1673,9 +1756,10 @@ class AppModel {
             backgroundError = "The built-in sky couldn't be created."
             return
         }
-        await apply(BackdropImage(name: "Sky", source: .builtInSky, image: image))
+        backdrops.setSky(BackdropImage(name: "Sky", source: .builtInSky, image: image))
     }
 
+    /// Imports an image (from Photos) into the project and uses it for the current shot.
     func importBackground(data: Data, name: String, source: BackdropImage.Source) async {
         isLoadingBackground = true
         defer { isLoadingBackground = false }
@@ -1684,12 +1768,13 @@ class AppModel {
             let image = try await Task.detached(priority: .userInitiated) {
                 try BackdropImageLoader.prepare(data)
             }.value
-            await apply(BackdropImage(name: name, source: source, image: image))
+            useImportedBackdrop(BackdropImage(name: name, source: source, image: image))
         } catch {
             backgroundError = error.localizedDescription
         }
     }
 
+    /// Imports an image file into the project and uses it for the current shot.
     func importBackground(fileAt url: URL) async {
         isLoadingBackground = true
         defer { isLoadingBackground = false }
@@ -1699,7 +1784,7 @@ class AppModel {
                 try BackdropImageLoader.prepare(fileAt: url)
             }.value
             let name = url.deletingPathExtension().lastPathComponent
-            await apply(BackdropImage(name: name, source: .files, image: image))
+            useImportedBackdrop(BackdropImage(name: name, source: .files, image: image))
         } catch {
             backgroundError = error.localizedDescription
         }
@@ -1709,22 +1794,79 @@ class AppModel {
         backgroundError = message
     }
 
-    /// - Parameter isRestoredFromDisk: True when re-showing the saved backdrop, whose
-    ///   stored copy already exists; a new import gets a new stored copy.
-    private func apply(_ newBackground: BackdropImage, isRestoredFromDisk: Bool = false) async {
-        do {
-            try await workspace.setBackdropImage(newBackground.image)
-            if newBackground.source == .builtInSky {
-                backdropFileID = nil
-            } else if !isRestoredFromDisk {
-                backdropFileID = UUID()
-            }
-            background = newBackground
-            backgroundError = nil
-            documentChanged()
-        } catch {
-            backgroundError = "That image couldn't be shown as a backdrop."
+    private func useImportedBackdrop(_ image: BackdropImage) {
+        let id = backdrops.add(image)
+        backgroundError = nil
+        chooseBackdrop(.image(id))
+        // The image is part of the project now, even if the choice is later undone.
+        documentChanged()
+    }
+
+    /// Uses a backdrop for the current shot, centered. Undoable; saved into the shot like the
+    /// rest of its camera (Update, Done, or a photo).
+    func chooseBackdrop(_ source: ShotBackdrop.Source) {
+        guard !capture.isRendering else { return }
+        guard shotCamera.backdrop == nil || currentBackdrop.source != source || currentBackdrop.isFramingAdjusted
+        else { return }
+        beginShotCameraEdit()
+        shotCamera.backdrop = ShotBackdrop(source)
+        backgroundError = nil
+    }
+
+    /// Zoom into the backdrop image (1 fills the frame). Call `beginShotCameraEdit` when a
+    /// slider drag starts, so the drag undoes as one change.
+    var backdropZoom: Float {
+        get { currentBackdrop.zoom }
+        set {
+            var backdrop = currentBackdrop
+            backdrop.zoom = min(max(newValue, ShotBackdrop.zoomRange.lowerBound), ShotBackdrop.zoomRange.upperBound)
+            shotCamera.backdrop = backdrop
         }
+    }
+
+    /// Which part of the backdrop image shows, -1 to 1 on each axis.
+    var backdropOffset: SIMD2<Float> {
+        get { currentBackdrop.offset }
+        set {
+            var backdrop = currentBackdrop
+            backdrop.offset = simd_clamp(newValue, SIMD2(repeating: -1), SIMD2(repeating: 1))
+            shotCamera.backdrop = backdrop
+        }
+    }
+
+    /// Back to filling the frame, centered.
+    func resetBackdropFraming() {
+        guard currentBackdrop.isFramingAdjusted else { return }
+        beginShotCameraEdit()
+        shotCamera.backdrop = ShotBackdrop(currentBackdrop.source)
+    }
+
+    /// Opening a project: its imported images, and the backdrop its shots use until they choose
+    /// one (the single backdrop it had before shots chose their own). Images nothing refers to
+    /// any more are let go here, while there's no undo history that could bring them back.
+    private func restoreBackdrops(_ loaded: ProjectStore.LoadedProject) {
+        backdrops.reset()
+        let saved = loaded.saved
+        let entries = (saved.backdropImages ?? []) + [saved.backdrop].compactMap { $0 }
+        for entry in entries.reversed() {
+            guard let id = entry.fileID, let image = loaded.backdropImages[id],
+                  backdrops.image(for: .image(id)) == nil else { continue }
+            backdrops.add(BackdropImage(name: entry.name, source: entry.source, image: image), id: id)
+        }
+        if let id = saved.backdrop?.fileID, loaded.backdropImages[id] != nil {
+            backdrops.projectDefault = .image(id)
+        }
+        var used = Set<UUID>()
+        func note(_ shot: ShotCamera?) {
+            if case .image(let id)? = shot?.backdrop?.source { used.insert(id) }
+        }
+        saved.state.keyframes.forEach { note($0.shot) }
+        saved.state.photos.forEach { note($0.shot) }
+        note(saved.state.shotCamera)
+        if case .image(let id) = backdrops.projectDefault { used.insert(id) }
+        // A few recent imports stay on hand to choose again, even if no shot uses them now.
+        backdrops.imported.prefix(4).forEach { used.insert($0.id) }
+        backdrops.keepOnly(used)
     }
 
     // MARK: Capture
@@ -1736,6 +1878,38 @@ class AppModel {
     /// Re-renders keyframe photos when their keyframes change.
     let photoSync: PhotoSyncController
 
+    // MARK: Shot camera (state; behavior in AppModel+ShotCamera.swift)
+
+    /// The shot camera as it's placed now, in the set's space. Selecting a shot puts its saved
+    /// composition here; changes stay here until Update (or Done, or a photo) saves them into
+    /// the selected shot. Undoable and saved with the project.
+    var shotCamera: ShotCamera {
+        didSet { shotCameraDidChange(from: oldValue) }
+    }
+
+    /// A short note about the last camera action, such as where Use My View put it.
+    var shotCameraNotice: String?
+
+    /// The aim drag in progress (dragging the framing guide), from where it started.
+    @ObservationIgnored var shotAimDrag: ShotAimDrag?
+
+    /// The timeline's camera the last time it was applied, and for which shot. When the
+    /// timeline is applied again with the same camera (such as after toggling Hold), any
+    /// unsaved camera change is left alone.
+    @ObservationIgnored var lastAppliedShot: (keyframe: Keyframe.ID?, shot: ShotCamera)?
+    /// True while the camera is following the timeline (playback, choosing a shot): those
+    /// moves aren't edits, so they don't mark the project changed.
+    @ObservationIgnored var isFollowingTimeline = false
+
+    /// The live preview of what the shot camera sees.
+    let shotPreview = ShotPreviewController()
+
+    /// Rule-of-thirds lines over the live preview. A guide only; never in photos. Remembered
+    /// across launches.
+    var showsThirds: Bool = UserDefaults.standard.object(forKey: "showsThirds") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsThirds, forKey: "showsThirds") }
+    }
+
     /// Every photo taken this session.
     let photos = PhotoLibrary()
     /// The photo shown large in the Capture tab.
@@ -1743,17 +1917,21 @@ class AppModel {
 
     // Settings are saved with the project, so changing one marks it changed.
 
+    /// The shot camera's lens. Changing it changes the shot camera (saved into the selected
+    /// shot with Update or Done).
     var captureLens: CaptureLens {
-        get { capture.lens }
-        set { capture.lens = newValue; documentChanged() }
+        get { shotCamera.lens }
+        set { shotCamera.lens = newValue }
     }
 
-    /// Frame shape, lens blur, and film grade for new captures.
+    /// Frame shape, lens blur, and film grade for new captures. The frame shape belongs to the
+    /// shot camera, so each shot keeps its own.
     var captureLook: CaptureLook {
         get { capture.look }
         set {
             guard newValue != capture.look else { return }
             capture.look = newValue
+            if newValue.format != shotCamera.format { shotCamera.format = newValue.format }
             documentChanged()
         }
     }
@@ -1781,8 +1959,6 @@ class AppModel {
     var isRenderingPreview: Bool { capture.isRenderingPreview }
     var isUpdatingPhotos: Bool { photoSync.isUpdating }
     var captureStatus: CaptureStatus? { capture.status }
-    /// Seconds left on the self-timer, or nil when no countdown is running.
-    var captureCountdown: Int? { capture.countdown }
 
     /// Applies (or removes) the in-headset lighting preview to match the current settings.
     func updateLightingPreview() {
@@ -1790,16 +1966,17 @@ class AppModel {
         capture.refreshLightingPreview()
     }
 
-    /// A camera where the viewer is standing, looking where they look.
+    /// A camera where the viewer is standing, looking where they look. Only Use My View reads
+    /// it, once; photos are always taken from the shot camera.
     func viewerCamera() -> CaptureCamera {
         capture.viewerCamera()
     }
 
-    /// The viewfinder shows while taking a photo, and during any countdown. The rest of the
-    /// time the view stays clear for exploring the set.
-    var isViewfinderVisible: Bool {
+    /// The shot camera's model and guides show while composing (and while a photo is on its
+    /// way). The rest of the time the set stays clear for exploring.
+    var isShotCameraVisible: Bool {
         guard immersiveSpaceState == .open else { return false }
-        return isTakingPhoto || captureCountdown != nil
+        return isComposingShot || capture.isBusy
     }
 
     var canCapture: Bool {
@@ -1820,67 +1997,15 @@ class AppModel {
         return (keyframe, number)
     }
 
-    /// Starts a 3-second self-timer, then captures from wherever the viewer is looking.
+    /// Takes the photo from the shot camera. It holds still on its own, so there's no timer.
     func startCapture() {
         guard canCapture else { return }
-        // The backdrop comes up for the photo (with Hide Between Photos) before the count starts.
-        backdropVisibility.photoStarted()
-        refreshBackdropVisibility()
         capture.startCountdown { [weak self] in await self?.captureComposition() }
     }
 
-    /// Stops the self-timer. The backdrop stays as it is, so the shot can be reframed and
-    /// tried again; leaving the camera hides it.
+    /// Stops the self-timer.
     func cancelCapture() {
         capture.cancelCountdown()
-    }
-
-    // MARK: Backdrop visibility
-
-    let backdropVisibility = BackdropVisibilityController()
-
-    /// Always Show, or Hide Between Photos. Changing it never touches a photo in progress.
-    var backdropVisibilityPreference: BackdropVisibility {
-        get { backdropVisibility.preference }
-        set {
-            backdropVisibility.preference = newValue
-            refreshBackdropVisibility()
-        }
-    }
-
-    /// Whether the backdrop is in the room right now.
-    var isBackdropVisible: Bool { backdropVisibility.isVisible }
-
-    /// The backdrop is up only for the photo in progress.
-    var isBackdropShownForPhoto: Bool { backdropVisibility.isShownForPhoto }
-
-    /// Show to Frame: brings the backdrop up to line up a shot, without changing the preference.
-    func showBackdropForFraming() {
-        backdropVisibility.photoStarted()
-        refreshBackdropVisibility()
-    }
-
-    /// Hide Now: puts a backdrop shown for a photo away again.
-    func hideBackdropForNow() {
-        guard !capture.isBusy else { return }
-        backdropVisibility.photoWorkflowEnded()
-        refreshBackdropVisibility()
-    }
-
-    /// The viewfinder came up or went away. Going away means the person left the camera.
-    func viewfinderVisibilityChanged(_ isVisible: Bool) {
-        if !isVisible { endPhotoWorkflowIfIdle() }
-    }
-
-    /// Ends a photo in progress unless the shutter is counting down or the photo is developing.
-    private func endPhotoWorkflowIfIdle() {
-        guard backdropVisibility.isPhotoInProgress, !capture.isBusy else { return }
-        backdropVisibility.photoWorkflowEnded()
-        refreshBackdropVisibility()
-    }
-
-    private func refreshBackdropVisibility(animated: Bool = true) {
-        workspace.setBackdropShown(backdropVisibility.isVisible, animated: animated)
     }
 
     /// From the Animate tab: take a photo of the selected keyframe, staying on that tab.
@@ -1889,32 +2014,38 @@ class AppModel {
         startCapture()
     }
 
-    /// A small render from where the viewer stands with the current camera settings, so lens
-    /// blur and the frame shape can be checked before taking the photo. Nil if it can't render.
+    /// A small full-quality render from the shot camera with the current settings, including
+    /// lens blur (which the live preview leaves out). Nil if it can't render.
     func renderCameraPreview() async -> UIImage? {
-        guard let background else { return nil }
-        return await capture.renderPreview(background: background.image)
+        guard let backdrop = renderBackdrop(for: shotCamera) else { return nil }
+        return await capture.renderPreview(from: workspace.captureCamera(for: shotCamera), backdrop: backdrop)
     }
 
     /// Takes the photo and files it: on the selected keyframe, or in the library.
     private func captureComposition() async {
-        guard let background, !capture.isRendering else { return }
+        guard !capture.isRendering else { return }
         checkpoint()
         // Decide the keyframe at the moment the shutter fires, and make sure it holds
         // exactly what's being photographed.
         let target = captureTarget
         if target != nil { autoSaveSelectedKeyframe() }
+        // The composition at the moment the shutter fires, and its backdrop as it renders.
+        let composition = shotCamera
+        guard let backdrop = renderBackdrop(for: composition) else { return }
         do {
-            let shot = try await capture.shoot(background: background.image)
+            let shot = try await capture.shoot(from: workspace.captureCamera(for: composition), backdrop: backdrop)
             guard let photo = photos.add(shot.image, lens: shot.lens, keyframe: target?.keyframe.id, camera: shot.camera,
-                                         lighting: shot.lighting, look: shot.look, backdropPose: shot.backdropPose) else {
+                                         lighting: shot.lighting, look: shot.look, shot: composition) else {
                 capture.status = .failed("The capture couldn't be saved.")
-                backdropVisibility.photoFailed()
                 return
             }
-            // Taken: with Hide Between Photos, the backdrop goes away again.
-            backdropVisibility.photoTaken()
-            refreshBackdropVisibility()
+            // The photo is this shot's composition now: save it into the shot. The shot's earlier
+            // takes are left as they are: each keeps (and re-renders from) its own framing, so
+            // they stay real alternates. Update is what re-frames every take to the shot's camera.
+            if let target, animator.timeline.keyframe(target.keyframe.id) != nil {
+                animator.setShot(composition, for: target.keyframe.id)
+                markShotApplied(composition, keyframe: target.keyframe.id)
+            }
             selectedLibraryPhotoID = photo.id
             if let target {
                 // The newest photo becomes the shot's picture in the storyboard; earlier ones stay
@@ -1922,8 +2053,8 @@ class AppModel {
                 photos.setPrimary(photo)
                 focusedKeyframePhotoID = photo.id
                 capture.status = .attached(keyframeNumber: target.number)
-                // It visibly leaves the viewfinder and lands on its shot.
-                workspace.flyPhoto(shot.image, lens: shot.lens)
+                // It shows in the camera's frame for a moment, then lands on its shot.
+                workspace.shotCameraRig.showPhoto(shot.image)
                 photoLanding = PhotoLanding(keyframeID: target.keyframe.id, count: (photoLanding?.count ?? 0) + 1)
                 demoPhotoTaken()
             } else {
@@ -1933,8 +2064,6 @@ class AppModel {
             documentChanged()
         } catch {
             capture.status = .failed(error.localizedDescription)
-            // Keep the backdrop up so the same framing can be tried again.
-            backdropVisibility.photoFailed()
         }
     }
 
@@ -1976,7 +2105,10 @@ class AppModel {
         // Finish saving edits into the current keyframe before starting a new one.
         checkpoint()
         keyframeNotice = nil
-        animator.addKeyframe()
+        let added = animator.addKeyframe()
+        // A new shot starts from the camera as it's placed now.
+        animator.setShot(shotCamera, for: added.id)
+        markShotApplied(shotCamera, keyframe: added.id)
         SoundEffects.play(.tick, on: workspace.baseAnchor, gain: -12, pitchVariation: 0)
         focusedKeyframePhotoID = nil
         exports.invalidate()
@@ -1984,9 +2116,9 @@ class AppModel {
     }
 
     /// A short message after a keyframe's photos were detached by a change.
-    private(set) var keyframeNotice: String?
+    var keyframeNotice: String?
     /// The shot an edit was last saved into, and when, so the timeline can confirm it.
-    private(set) var lastShotUpdate: (id: Keyframe.ID, at: Date)?
+    var lastShotUpdate: (id: Keyframe.ID, at: Date)?
     @ObservationIgnored private var autoSaveTask: Task<Void, Never>?
 
     /// Call after any edit to the scene. Once held or falling objects settle, the
@@ -2015,6 +2147,11 @@ class AppModel {
         let wasOnKeyframe = animator.selectedKeyframeID != nil
         guard let changed = animator.saveSceneToSelectedKeyframe() else { return }
         lastShotUpdate = (changed, .now)
+        // A shot added to hold a change between shots takes the camera as it's placed now.
+        if !wasOnKeyframe, animator.timeline.keyframe(changed)?.shot == nil {
+            animator.setShot(shotCamera, for: changed)
+            markShotApplied(shotCamera, keyframe: changed)
+        }
         if !wasOnKeyframe, let keyframe = animator.timeline.keyframe(changed),
            let number = animator.number(of: changed) {
             keyframeNotice = "Added \(shotName(number: number)) at \(keyframe.time.formatted(.number.precision(.fractionLength(1)))) s to hold your change."
@@ -2026,8 +2163,11 @@ class AppModel {
     /// Keyframes whose content changed. Their photos no longer show them, so they're
     /// re-rendered from their saved angles, or, if that's off or impossible (photos taken
     /// before angles were saved), taken off the shot (kept in the project's photos).
-    private func keyframesChanged(_ keyframeIDs: [Keyframe.ID]) {
-        let (jobs, detached) = photoSync.prepare(keyframeIDs, timeline: animator.timeline, canRender: background != nil)
+    /// - Parameter shotChanged: The shots' camera compositions changed, so every photo of them
+    ///   is re-shot from the new composition (including ones taken before shot cameras).
+    func keyframesChanged(_ keyframeIDs: [Keyframe.ID], shotChanged: Bool = false) {
+        let (jobs, detached) = photoSync.prepare(keyframeIDs, timeline: animator.timeline, canRender: background != nil,
+                                                 shotChanged: shotChanged)
         for (keyframe, count) in detached {
             if let number = animator.number(of: keyframe) {
                 keyframeNotice = "\(shotName(number: number)) changed, so its \(count == 1 ? "photo no longer matches and was taken off it" : "\(count) photos no longer match and were taken off it"). Take a new photo for it."
@@ -2037,9 +2177,9 @@ class AppModel {
             if focusedKeyframePhotoID.flatMap({ photos.photo($0) })?.keyframeID == nil { focusedKeyframePhotoID = nil }
             exports.invalidate()
         }
-        guard !jobs.isEmpty, let background else { return }
+        guard !jobs.isEmpty, background != nil else { return }
         Task {
-            let replaced = await photoSync.rerender(jobs, background: background.image)
+            let replaced = await photoSync.rerender(jobs) { [backdrops] shot in backdrops.renderBackdrop(for: shot?.backdrop) }
             for (old, new) in replaced {
                 if focusedKeyframePhotoID == old { focusedKeyframePhotoID = new }
                 if selectedLibraryPhotoID == old { selectedLibraryPhotoID = new }
@@ -2058,7 +2198,7 @@ class AppModel {
     /// Re-shoots the selected keyframe's shown photo from exactly the same spot, using the
     /// current lens and lighting. Replaces it in place (undo brings the old one back).
     func retakeFocusedPhoto() async {
-        guard canRetakeFocusedPhoto, let background, let photo = focusedKeyframePhoto,
+        guard canRetakeFocusedPhoto, let photo = focusedKeyframePhoto,
               let camera = photo.camera, let keyframeID = photo.keyframeID else { return }
         checkpoint()
         guard let keyframe = animator.timeline.keyframe(keyframeID),
@@ -2067,10 +2207,25 @@ class AppModel {
                                           keyframedObjects: animator.timeline.keyframedObjectIDs,
                                           holds: animator.timeline.heldProps(at: keyframe.time))
         do {
-            let shot = try await capture.retake(snapshot, from: camera, backdropPose: photo.backdropPose?.transform,
-                                                background: background.image)
-            guard let replacement = photos.replace(photo, with: shot.image, camera: shot.camera,
-                                                   lighting: captureLighting, look: captureLook) else { return }
+            let replacement: CapturedPhoto?
+            if let saved = photo.shot {
+                // A shot-camera photo is retaken from the framing it was taken with, so an
+                // alternate take stays different from the shot's current camera.
+                var look = captureLook
+                look.format = saved.format
+                guard let backdrop = renderBackdrop(for: saved) else { return }
+                let shot = try await capture.retake(snapshot, from: workspace.captureCamera(for: saved), backdrop: backdrop,
+                                                    look: look, keepsLens: true)
+                replacement = photos.replace(photo, with: shot.image, camera: shot.camera, lighting: captureLighting,
+                                             look: look, shot: saved)
+            } else {
+                guard var backdrop = renderBackdrop(for: nil) else { return }
+                backdrop.pose = photo.backdropPose?.transform
+                let shot = try await capture.retake(snapshot, from: camera, backdrop: backdrop)
+                replacement = photos.replace(photo, with: shot.image, camera: shot.camera,
+                                             lighting: captureLighting, look: captureLook)
+            }
+            guard let replacement else { return }
             focusedKeyframePhotoID = replacement.id
             selectedLibraryPhotoID = replacement.id
             capture.status = .retaken(keyframeNumber: number)
@@ -2145,6 +2300,7 @@ class AppModel {
     func stepKeyframe(forward: Bool) {
         flushAutoSave()
         keyframeNotice = nil
+        keepUnsavedShotUndoable()
         animator.step(forward: forward)
         focusedKeyframePhotoID = nil
         capture.status = nil
@@ -2156,14 +2312,26 @@ class AppModel {
     func selectKeyframe(_ keyframe: Keyframe) {
         flushAutoSave()
         keyframeNotice = nil
+        if keyframe.id != animator.selectedKeyframeID { keepUnsavedShotUndoable() }
         animator.select(keyframe)
         focusedKeyframePhotoID = nil
         capture.status = nil
         documentChanged()
     }
 
+    /// Play / Pause. Playing leaves the selected shot, so an unsaved camera change gets an undo
+    /// step first, as it does when choosing another shot.
+    func togglePlayback() {
+        if !animator.isPlaying {
+            flushAutoSave()
+            keepUnsavedShotUndoable()
+        }
+        animator.togglePlayback()
+    }
+
     func scrubTimeline(to time: TimeInterval, snapTolerance: TimeInterval = 0.03) {
         flushAutoSave()
+        keepUnsavedShotUndoable()
         let previous = animator.selectedKeyframeID
         animator.scrub(to: time, snapTolerance: snapTolerance)
         if animator.selectedKeyframeID != previous {
@@ -2223,9 +2391,10 @@ class AppModel {
         ExportController.coverage(of: animator.timeline.keyframes, photos: photos)
     }
 
-    /// The animatic's camera move: each keyframe's primary photo angle, in timeline order.
+    /// The animatic's camera move: each shot's saved camera composition, cutting between shots
+    /// unless a shot asks the camera to move into the next.
     var animaticCameraPath: CameraPath {
-        ExportController.cameraPath(for: animator.timeline.keyframes, photos: photos)
+        ExportController.cameraPath(for: animator.timeline, setToWorld: workspace.objectsContainer.transformMatrix(relativeTo: nil))
     }
 
     var canExportAnimatic: Bool {
@@ -2242,19 +2411,24 @@ class AppModel {
     /// Renders the animation as video: objects move between keyframes while the camera
     /// glides between each keyframe's photo angle, using the current lighting and look.
     func exportAnimatic() {
-        guard canExportAnimatic, let background else { return }
+        guard canExportAnimatic, let fallback = renderBackdrop(for: nil) else { return }
         flushAutoSave()
         animator.pause()
         let timeline = animator.timeline
-        // The first photographed keyframe decides where the backdrop sits.
-        let backdropPose = timeline.keyframes.lazy
-            .compactMap { self.photos.primaryPhoto(for: $0.id) }
-            .first { $0.camera != nil }?.backdropPose?.transform
         var look = captureLook
         if !exports.animaticDepthOfField { look.depthOfField = nil }
-        exports.startAnimatic(.init(timeline: timeline, cameraPath: animaticCameraPath, backdropPose: backdropPose,
-                                    background: background.image, lighting: captureLighting, look: look,
-                                    title: projectName, walkers: animator.walkers),
+        // Each shot's own backdrop, resolved now so the export doesn't depend on later edits. It
+        // sits behind the set as each frame's camera sees it, as in the photos.
+        var resolved: [ShotBackdrop?: CompositionRenderer.Backdrop] = [:]
+        for keyframe in timeline.keyframes {
+            let backdrop = keyframe.shot?.backdrop
+            if resolved[backdrop] == nil { resolved[backdrop] = backdrops.renderBackdrop(for: backdrop) }
+        }
+        let backdropAt: (TimeInterval) -> CompositionRenderer.Backdrop = { time in
+            resolved[timeline.shot(at: time)?.backdrop] ?? fallback
+        }
+        exports.startAnimatic(.init(timeline: timeline, cameraPath: animaticCameraPath, backdrop: backdropAt,
+                                    lighting: captureLighting, look: look, title: projectName, walkers: animator.walkers),
                               workspace: workspace)
     }
 
@@ -2412,13 +2586,13 @@ class AppModel {
     private(set) var redoStack: [ProjectState] = []
     private static let undoLimit = 50
     /// True while a snapshot is being applied, so the changes it makes aren't recorded.
-    @ObservationIgnored private var isRestoring = false
+    @ObservationIgnored private(set) var isRestoring = false
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
     /// Records the project as it is now, just before an edit, so the edit can be undone.
-    private func checkpoint() {
+    func checkpoint() {
         guard !isRestoring else { return }
         // A pending auto-save belongs to the previous edit; finish it first.
         flushAutoSave()
@@ -2469,10 +2643,12 @@ class AppModel {
             selectedKeyframeID: animator.selectedKeyframeID,
             photos: photos.photos.map {
                 .init(id: $0.id, takenAt: $0.takenAt, lens: $0.lens, assignment: $0.assignment,
-                      camera: $0.camera, lighting: $0.lighting, backdropPose: $0.backdropPose, look: $0.look)
+                      camera: $0.camera, lighting: $0.lighting, backdropPose: $0.backdropPose, look: $0.look,
+                      shot: $0.shot)
             },
             primaryPhotoIDs: photos.primaryPhotoIDs,
-            isSceneLocked: isSceneLocked ? true : nil
+            isSceneLocked: isSceneLocked ? true : nil,
+            shotCamera: shotCamera
         )
     }
 
@@ -2550,6 +2726,13 @@ class AppModel {
         animator.restore(state.keyframes.map(Keyframe.init), selecting: state.selectedKeyframeID)
         photos.restore(state.photos.map { (id: $0.id, assignment: $0.assignment) }, primaries: state.primaryPhotoIDs)
 
+        // Shot cameras. Shots saved before shot cameras existed get a starting composition.
+        animator.fillMissingShots { self.startingShot(for: $0) }
+        let timelineShot = animator.selectedKeyframe?.shot ?? animator.timeline.shot(at: animator.playhead)
+        shotCamera = state.shotCamera ?? timelineShot ?? .standard(baseRadius: workspace.baseRadius)
+        markShotApplied(timelineShot ?? shotCamera, keyframe: animator.selectedKeyframeID)
+        shotCameraNotice = nil
+
         focusedKeyframePhotoID = nil
         keyframeNotice = nil
         exports.invalidate()
@@ -2562,6 +2745,9 @@ class AppModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
     @ObservationIgnored private var hasUnsavedChanges = false
+    /// Counts edits (including ones that aren't poses, such as colors), so the live preview
+    /// knows to redraw.
+    @ObservationIgnored private(set) var editRevision = 0
 
     /// Set when the open project couldn't be written to disk, and cleared by the next
     /// successful save. The changes stay in memory and are retried on every edit.
@@ -2569,6 +2755,7 @@ class AppModel {
 
     /// Call after any change worth keeping. Saves shortly after edits stop.
     func documentChanged() {
+        editRevision &+= 1
         guard !isRestoring else { return }
         hasUnsavedChanges = true
         saveTask?.cancel()
@@ -2592,17 +2779,22 @@ class AppModel {
         info.coverPhotoID = animator.timeline.keyframes.lazy.compactMap { self.photos.primaryPhoto(for: $0.id)?.id }.first
             ?? photos.photos.last?.id
         info.shotCount = animator.timeline.keyframes.count
-        let backdrop = background.map {
-            ProjectStore.SavedProject.Backdrop(name: $0.name, source: $0.source, fileID: backdropFileID)
+        // The project's default backdrop (for shots that haven't chosen one), and every imported image.
+        var backdrop: ProjectStore.SavedProject.Backdrop?
+        if case .image(let id) = backdrops.projectDefault, let image = backdrops.image(for: .image(id)) {
+            backdrop = .init(name: image.name, source: image.source, fileID: id)
+        }
+        let images = backdrops.imported.map {
+            ProjectStore.SavedProject.Backdrop(name: $0.image.name, source: $0.image.source, fileID: $0.id)
         }
         var state = currentState()
         state.photos += missingPhotos
         let project = ProjectStore.SavedProject(state: state, captureLens: captureLens,
                                                 captureLighting: captureLighting, captureLook: captureLook,
-                                                backdrop: backdrop)
+                                                backdrop: backdrop, backdropImages: images.isEmpty ? nil : images)
         do {
             try ProjectStore.save(info, project: project, photos: photos.photos,
-                                  backdropImage: backdropFileID == nil ? nil : background?.image)
+                                  backdropImages: Dictionary(uniqueKeysWithValues: backdrops.imported.map { ($0.id, $0.image.image) }))
             currentProject = info
             hasUnsavedChanges = false
             saveError = nil

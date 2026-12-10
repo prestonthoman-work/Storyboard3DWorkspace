@@ -152,27 +152,27 @@ extension AppModel {
     /// happens next (`addKeyframe` puts it there during this step).
     func demoAddShot() {
         guard demoStep == .addShot else { return }
-        finishTakingPhoto()
+        finishComposingShot()
         addKeyframe()
     }
 
     /// Step 2: the character takes the pose in the new shot, saved into it right away.
     func demoPoseCharacter() {
         guard let shot = demoNewShot, let activity = demoActivity, let id = demoCharacterID, !isProtected(id) else { return }
-        finishTakingPhoto()
+        finishComposingShot()
         if animator.selectedKeyframeID != shot.id { selectKeyframe(shot) }
         selectObject(id)
         applyPreset(activity.pose)
         finishSceneEdit()
     }
 
-    /// Step 3: opens the camera on the new shot.
+    /// Step 3: brings out the shot camera on the new shot.
     func demoTakePhoto() {
         guard let shot = demoNewShot else { return }
         if animator.selectedKeyframeID != shot.id { selectKeyframe(shot) }
         selectObject(nil)
         isCustomizing = false
-        beginTakingPhoto()
+        beginComposingShot()
     }
 
     // MARK: Intro
@@ -193,7 +193,7 @@ extension AppModel {
     func playDemoIntro() {
         guard demoStage != nil, animator.timeline.canPlay, let first = animator.timeline.keyframes.first else { return }
         demoIntroTask?.cancel()
-        finishTakingPhoto()
+        finishComposingShot()
         selectKeyframe(first)
         animator.play()
         demoIntroTask = Task { [weak self] in
@@ -226,7 +226,7 @@ extension AppModel {
     /// Once they're all in, the demo finishes if every shot now has a photo (the viewer may
     /// have photographed their shot while these were still rendering).
     func prepareDemoPhotos() async {
-        guard demoStage != nil, !isPreparingDemoPhotos, let background else { return }
+        guard demoStage != nil, !isPreparingDemoPhotos, background != nil else { return }
         let projectID = currentProject?.id
         // By the demo's own shots, so a deleted or moved shot never gets another's photo.
         let wanted = StarterScene.walkHome.photoAngles
@@ -247,15 +247,19 @@ extension AppModel {
             let snapshot = workspace.snapshot(at: keyframe.poses, characterPoses: keyframe.characterPoses,
                                               keyframedObjects: timeline.keyframedObjectIDs,
                                               holds: timeline.heldProps(at: keyframe.time))
-            let camera = workspace.baseCamera(eye: angle.eye, target: angle.target, lens: angle.lens)
-            guard let image = try? await CompositionRenderer().render(
-                    snapshot: snapshot, backdrop: workspace.backdrop, backdropPose: nil, background: background.image,
-                    camera: camera, lighting: captureLighting, look: captureLook),
+            // From the shot's own camera, so the photo is exactly its saved composition.
+            let shot = keyframe.shot ?? .looking(from: angle.eye, at: angle.target, lens: angle.lens, format: captureLook.format)
+            let camera = workspace.captureCamera(for: shot)
+            var look = captureLook
+            look.format = shot.format
+            guard let backdrop = renderBackdrop(for: shot),
+                  let image = try? await CompositionRenderer().render(
+                    snapshot: snapshot, backdrop: backdrop, camera: camera, lighting: captureLighting, look: look),
                   // The project may have changed, or the shot been deleted or photographed, while this rendered.
                   currentProject?.id == projectID,
                   animator.timeline.keyframe(keyframe.id) != nil, photos.primaryPhoto(for: keyframe.id) == nil,
-                  let photo = photos.add(image, lens: angle.lens, keyframe: keyframe.id, camera: camera,
-                                         lighting: captureLighting, look: captureLook)
+                  let photo = photos.add(image, lens: shot.lens, keyframe: keyframe.id, camera: camera,
+                                         lighting: captureLighting, look: look, shot: shot)
             else { continue }
             photos.setPrimary(photo)
             photoLanding = PhotoLanding(keyframeID: keyframe.id, count: (photoLanding?.count ?? 0) + 1)

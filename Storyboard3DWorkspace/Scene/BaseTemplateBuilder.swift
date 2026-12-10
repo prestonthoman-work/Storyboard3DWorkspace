@@ -72,12 +72,15 @@ enum BaseTemplateBuilder {
     private static func terrain(_ color: UIColor, finish: LowPoly.Finish = .matte) -> ModelEntity {
         var disc = MeshBuilder()
         disc.addFrustum(bottomRadius: terrainRadius, topRadius: terrainRadius, bottomY: terrainBottom, topY: thickness)
-        return disc.makeEntity(named: "Terrain", material: LowPoly.material(color, finish)) ?? ModelEntity()
+        let entity = disc.makeEntity(named: "Terrain", material: LowPoly.material(color, finish)) ?? ModelEntity()
+        entity.name = "Terrain"
+        return entity
     }
 
     private static func add(_ builder: MeshBuilder, _ name: String, _ color: UIColor,
                             _ finish: LowPoly.Finish = .matte, to base: Entity) {
         if let entity = builder.makeEntity(named: name, material: LowPoly.material(color, finish)) {
+            entity.name = name
             base.addChild(entity)
         }
     }
@@ -174,10 +177,10 @@ enum BaseTemplateBuilder {
     }
 
     private static func addFlowers(to base: Entity, count: Int, random: inout ScatterRandom,
-                                   keepClear: ((SIMD2<Float>) -> Bool)? = nil) {
-        let palette = [UIColor(red: 0.98, green: 0.97, blue: 0.92, alpha: 1),
-                       UIColor(red: 0.98, green: 0.84, blue: 0.35, alpha: 1),
-                       UIColor(red: 0.94, green: 0.62, blue: 0.72, alpha: 1)]
+                                   colors: [UIColor]? = nil, keepClear: ((SIMD2<Float>) -> Bool)? = nil) {
+        let palette = colors ?? [UIColor(red: 0.98, green: 0.97, blue: 0.92, alpha: 1),
+                                 UIColor(red: 0.98, green: 0.84, blue: 0.35, alpha: 1),
+                                 UIColor(red: 0.94, green: 0.62, blue: 0.72, alpha: 1)]
         var builders = Array(repeating: MeshBuilder(), count: palette.count)
         var placed = 0
         while placed < count {
@@ -344,5 +347,216 @@ enum BaseTemplateBuilder {
         add(planters, "Planters", UIColor(red: 0.66, green: 0.64, blue: 0.6, alpha: 1), to: base)
         add(soil, "Soil", UIColor(red: 0.3, green: 0.22, blue: 0.16, alpha: 1), to: base)
         add(leaves, "PlanterShrubs", UIColor(red: 0.38, green: 0.6, blue: 0.36, alpha: 1), .satin, to: base)
+    }
+}
+
+// MARK: - Designed bases
+
+extension BaseTemplateBuilder {
+    /// Builds a base Claude designed, from the same parts as the templates: the plinth, the
+    /// ground, patches, tufts, pebbles, flowers, mounds, ripples, roads and paving.
+    ///
+    /// The scatter is seeded from the design's name, so the same design always builds the same.
+    static func make(_ design: BaseDesign) -> Entity {
+        let base = Entity()
+        base.name = "Base-\(design.name)"
+        addPlinth(to: base)
+        var random = ScatterRandom(seed: stableSeed(design.name))
+
+        base.addChild(terrain(color(design.groundColor)))
+        let patches = colors(design.patchColors)
+        if !patches.isEmpty {
+            addPatches(to: base, colors: patches, count: 14, radius: 0.04...0.09, reach: 0.42, random: &random)
+        }
+
+        // Roads and paving keep the scatter off themselves.
+        let roadWidth: Float = 0.13
+        let roadClear = roadWidth / 2 + (design.roadMarkings ? 0.024 : 0.012)
+        let pavingRadius: Float = 0.3
+        let keepClear: (SIMD2<Float>) -> Bool = { point in
+            switch design.roads {
+            case .none: break
+            case .straight: if abs(point.y) < roadClear { return true }
+            case .crossing: if abs(point.x) < roadClear || abs(point.y) < roadClear { return true }
+            }
+            return design.paving && simd_length(point) < pavingRadius + 0.01
+        }
+
+        if design.mounds {
+            addMounds(to: base, color: color(design.moundColor))
+        }
+        if design.ripples {
+            addRipples(to: base, color: shade(color(design.groundColor), by: 0.96), random: &random, keepClear: keepClear)
+        }
+        if design.paving {
+            addPaving(to: base, radius: pavingRadius, colors: colors(design.pavingColors))
+        }
+        if design.roads != .none {
+            addRoads(to: base, design.roads, width: roadWidth, color: color(design.roadColor),
+                     markings: design.roadMarkings)
+        }
+
+        func count(_ amount: BaseDesign.Amount, _ full: Float) -> Int { Int((full * amount.scale).rounded()) }
+        if design.grass != .none {
+            addTufts(to: base, count: count(design.grass, 280), random: &random,
+                     colors: nonEmpty(colors(design.grassColors)), keepClear: keepClear)
+        }
+        if design.pebbles != .none {
+            addPebbles(to: base, count: count(design.pebbles, 30), minRadius: 0.2, random: &random,
+                       colors: nonEmpty(colors(design.pebbleColors)), keepClear: keepClear)
+        }
+        if design.flowers != .none {
+            addFlowers(to: base, count: count(design.flowers, 30), random: &random,
+                       colors: nonEmpty(colors(design.flowerColors)), keepClear: keepClear)
+        }
+
+        base.components.set(BaseSurfaceComponent(height: thickness))
+        return base
+    }
+
+    /// Low mounds toward the rim, like the Sand template's dunes.
+    private static func addMounds(to base: Entity, color: UIColor) {
+        var mounds = MeshBuilder()
+        for (position, size) in [(SIMD2<Float>(-0.26, -0.22), Float(0.12)), ([0.28, 0.2], 0.1), ([0.2, -0.3], 0.07), ([-0.3, 0.22], 0.08)] {
+            mounds.addBlob(center: [position.x, thickness - size * 0.06, position.y],
+                           radii: [size, size * 0.14, size * 0.8], rings: 5, segments: 12, twist: 0.4)
+        }
+        add(mounds, "Mounds", color, to: base)
+    }
+
+    /// Rows of thin, slightly curved wind ripples, like the Sand template's.
+    private static func addRipples(to base: Entity, color: UIColor, random: inout ScatterRandom,
+                                   keepClear: (SIMD2<Float>) -> Bool) {
+        var ripples = MeshBuilder()
+        for row in -9...9 {
+            let z = Float(row) * 0.04 + random.float(-0.006...0.006)
+            var x: Float = -0.45
+            while x < 0.45 {
+                let segment = random.float(0.03...0.06)
+                let point = SIMD2(x + segment / 2, z + sin(x * 9 + Float(row)) * 0.008)
+                if simd_length(point) < terrainRadius - 0.02, !keepClear(point) {
+                    ripples.addBox(center: [point.x, thickness + 0.0004, point.y],
+                                   size: [segment, 0.0008, 0.0016], yaw: cos(x * 9 + Float(row)) * 0.08)
+                }
+                x += segment + random.float(0.004...0.02)
+            }
+        }
+        add(ripples, "Ripples", color, to: base)
+    }
+
+    /// Concentric rings of tiles over the middle, like the Plaza template's.
+    private static func addPaving(to base: Entity, radius: Float, colors: [UIColor]) {
+        let tileA = colors.first ?? UIColor(red: 0.80, green: 0.79, blue: 0.76, alpha: 1)
+        let tileB = colors.count > 1 ? colors[1] : shade(tileA, by: 0.92)
+        let grout = colors.count > 2 ? colors[2] : shade(tileA, by: 0.7)
+        let step = radius / 3
+        let rings: [(radius: Float, color: UIColor)] = [
+            (radius + 0.006, grout), (radius, tileA), (step * 2 + 0.006, grout), (step * 2, tileB),
+            (step + 0.006, grout), (step, tileA),
+        ]
+        for (index, ring) in rings.enumerated() {
+            var disc = MeshBuilder()
+            let y = thickness + Float(index + 1) * 0.00012
+            disc.addFrustum(bottomRadius: ring.radius, topRadius: ring.radius, bottomY: thickness, topY: y, segments: 72)
+            add(disc, "Paving", ring.color, .satin, to: base)
+        }
+        var joints = MeshBuilder()
+        let jointY = thickness + Float(rings.count + 1) * 0.00012
+        for angle in stride(from: Float(0), to: .pi, by: .pi / 6) {
+            joints.addBox(center: [0, jointY, 0], size: [radius * 2, 0.0003, 0.004], yaw: angle)
+        }
+        add(joints, "Joints", grout, to: base)
+    }
+
+    /// One road straight across, or two crossing in the middle, with optional sidewalks,
+    /// center lines and crosswalks.
+    private static func addRoads(to base: Entity, _ layout: BaseDesign.Roads, width: Float, color: UIColor,
+                                 markings: Bool) {
+        let halfRoad = width / 2
+        let sidewalk: Float = markings ? 0.018 : 0
+        let roadTop = thickness + 0.0008
+        let length = 2 * (terrainRadius * terrainRadius - (halfRoad + sidewalk) * (halfRoad + sidewalk)).squareRoot() - 0.01
+        let crossing = layout == .crossing
+
+        var road = MeshBuilder()
+        road.addBox(center: [0, roadTop - 0.0004, 0], size: [length, 0.0008, width])
+        if crossing { road.addBox(center: [0, roadTop - 0.0004, 0], size: [width, 0.0008, length]) }
+        add(road, "Road", color, .satin, to: base)
+        guard markings else { return }
+
+        var walks = MeshBuilder()
+        let walkTop = thickness + 0.0022
+        if crossing {
+            let armLength = length / 2 - halfRoad - sidewalk
+            for sign: Float in [-1, 1] {
+                for side: Float in [-1, 1] {
+                    let along = sign * (halfRoad + sidewalk + armLength / 2)
+                    let across = side * (halfRoad + sidewalk / 2)
+                    walks.addBox(center: [along, walkTop - 0.0011, across], size: [armLength, 0.0022, sidewalk])
+                    walks.addBox(center: [across, walkTop - 0.0011, along], size: [sidewalk, 0.0022, armLength])
+                }
+            }
+        } else {
+            for side: Float in [-1, 1] {
+                walks.addBox(center: [0, walkTop - 0.0011, side * (halfRoad + sidewalk / 2)], size: [length, 0.0022, sidewalk])
+            }
+        }
+        add(walks, "Sidewalks", UIColor(red: 0.78, green: 0.77, blue: 0.74, alpha: 1), to: base)
+
+        var lines = MeshBuilder()
+        let paintY = roadTop + 0.0002
+        let offsets: [Float] = crossing ? [-0.40, -0.31, -0.22, 0.22, 0.31, 0.40]
+                                        : stride(from: Float(-0.40), through: 0.40, by: 0.09).map { $0 }
+        for offset in offsets {
+            lines.addBox(center: [offset, paintY, 0], size: [0.05, 0.0004, 0.004])
+            if crossing { lines.addBox(center: [0, paintY, offset], size: [0.004, 0.0004, 0.05]) }
+        }
+        add(lines, "LaneLines", UIColor(red: 0.96, green: 0.90, blue: 0.62, alpha: 1), .satin, to: base)
+
+        if crossing {
+            var crossings = MeshBuilder()
+            for sign: Float in [-1, 1] {
+                let distance = halfRoad + 0.018
+                for stripe in 0..<7 {
+                    let lateral = -halfRoad + 0.011 + Float(stripe) * 0.018
+                    crossings.addBox(center: [sign * distance, paintY, lateral], size: [0.022, 0.0004, 0.008])
+                    crossings.addBox(center: [lateral, paintY, sign * distance], size: [0.008, 0.0004, 0.022])
+                }
+            }
+            add(crossings, "Crosswalks", UIColor(red: 0.95, green: 0.95, blue: 0.93, alpha: 1), .satin, to: base)
+        }
+    }
+
+    // MARK: Colors
+
+    /// A "#RRGGBB" color, or a neutral gray-green if it can't be read.
+    static func color(_ hex: String) -> UIColor {
+        var digits = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if digits.hasPrefix("#") { digits.removeFirst() }
+        guard digits.count == 6, let value = UInt32(digits, radix: 16) else {
+            return UIColor(red: 0.55, green: 0.6, blue: 0.5, alpha: 1)
+        }
+        return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                       blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
+    /// Up to three readable colors.
+    private static func colors(_ hexes: [String]) -> [UIColor] {
+        hexes.prefix(3).map { color($0) }
+    }
+
+    private static func nonEmpty(_ colors: [UIColor]) -> [UIColor]? {
+        colors.isEmpty ? nil : colors
+    }
+
+    private static func shade(_ color: UIColor, by factor: CGFloat) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: a)
+    }
+
+    /// A seed that's the same on every launch (Swift's `hashValue` isn't).
+    private static func stableSeed(_ text: String) -> UInt64 {
+        text.utf8.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
     }
 }

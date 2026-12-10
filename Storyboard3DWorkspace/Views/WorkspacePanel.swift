@@ -7,7 +7,7 @@ import SwiftUI
 
 /// The control panel shown while the immersive workspace is open.
 ///
-/// It opens on the scene itself: the selected shot, Take Photo, and the characters to pose.
+/// It opens on the scene itself: the selected shot, Compose Shot, and the characters to pose.
 /// Customize brings in the detailed editing tools (the set, adding objects, colors and sizes),
 /// and Done puts them away again. Lock Scene sits in the toolbar either way. The storyboard
 /// window opens beside the panel, so the shots are always in reach.
@@ -33,8 +33,8 @@ struct WorkspacePanel: View {
                 if appModel.isCustomizing {
                     CustomizePanel()
                         .transition(.opacity)
-                } else if appModel.isTakingPhoto {
-                    PhotoPanel()
+                } else if appModel.isComposingShot {
+                    ComposePanel()
                         .transition(.opacity)
                 } else {
                     HomePanel()
@@ -46,7 +46,7 @@ struct WorkspacePanel: View {
             .padding(.bottom, 22)
             .animation(.snappy, value: appModel.saveError)
             .animation(.smooth(duration: 0.25), value: appModel.isCustomizing)
-            .animation(.smooth(duration: 0.25), value: appModel.isTakingPhoto)
+            .animation(.smooth(duration: 0.25), value: appModel.isComposingShot)
             .navigationTitle(appModel.projectName)
             .toolbar {
                 // Leading, where a back button goes: saves and returns to the projects screen.
@@ -119,20 +119,20 @@ private struct CustomizeButton: View {
         } else {
             Button {
                 withAnimation(.smooth) {
-                    if appModel.isTakingPhoto { appModel.finishTakingPhoto() }
+                    if appModel.isComposingShot { appModel.finishComposingShot() }
                     appModel.isCustomizing = true
                 }
             } label: {
                 Label("Customize", systemImage: "slider.horizontal.3")
                     .labelStyle(.titleAndIcon)
             }
-            .help("Edit the set: its surface, size and backdrop, and add or change objects")
+            .help("Edit the set: its surface and size, and add or change objects")
         }
     }
 }
 
 /// Always within reach under the panel: undo and redo, the camera, and the guides menu.
-/// Take Photo opens the camera; while it's open, the same spot is the shutter.
+/// Compose Shot brings out the shot camera; while it's out, the same spot is the shutter.
 private struct WorkspaceOrnament: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.openWindow) private var openWindow
@@ -153,16 +153,16 @@ private struct WorkspaceOrnament: View {
             }
             .labelStyle(.iconOnly)
 
-            if appModel.isTakingPhoto {
+            if appModel.isComposingShot {
                 ShutterButton()
             } else {
                 Button {
                     withAnimation(.smooth) {
                         appModel.isCustomizing = false
-                        appModel.beginTakingPhoto()
+                        appModel.beginComposingShot()
                     }
                 } label: {
-                    Label("Take Photo", systemImage: "camera.fill")
+                    Label("Compose Shot", systemImage: "camera.viewfinder")
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
@@ -170,16 +170,23 @@ private struct WorkspaceOrnament: View {
                 .controlSize(.large)
                 .disabled(appModel.animator.timeline.keyframes.isEmpty)
                 .help(appModel.animator.timeline.keyframes.isEmpty
-                      ? "Add a shot in the storyboard first, then photograph it here"
-                      : "Frame a shot from where you stand and photograph it for the storyboard")
+                      ? "Add a shot in the storyboard first, then compose and photograph it here"
+                      : "Place the shot camera, see what it sees, and take the photo")
             }
 
             HStack(spacing: 4) {
                 // The storyboard opens with the workspace; if it's been closed, this brings it back.
                 if !appModel.isTimelineWindowOpen {
-                    Button("Storyboard", systemImage: "rectangle.grid.2x2") {
+                    Button {
                         openWindow(id: TimelineWindow.windowID)
+                    } label: {
+                        Label("Storyboard", systemImage: "rectangle.grid.2x2")
+                            .labelStyle(.titleAndIcon)
+                            .padding(.horizontal, 4)
                     }
+                    // The bar's other buttons are icon-only circles; squeezed into a circle,
+                    // this one's title and icon looked garbled. It gets a capsule of its own.
+                    .buttonBorderShape(.capsule)
                     .help("Open the storyboard: your shots, Play, Add Shot and export")
                 }
                 Menu {
@@ -201,33 +208,25 @@ private struct WorkspaceOrnament: View {
         .buttonBorderShape(.circle)
         .padding(10)
         .glassBackgroundEffect(in: Capsule())
-        .animation(.snappy, value: appModel.isTakingPhoto)
+        .animation(.snappy, value: appModel.isComposingShot)
         .animation(.snappy, value: appModel.isTimelineWindowOpen)
     }
 }
 
-/// A camera-style shutter: a ring around a solid disc. During the self-timer it shows
-/// the count and cancels.
+/// A camera-style shutter: a ring around a solid disc. Takes the photo from the shot camera
+/// right away; while it develops, it shows a spinner.
 struct ShutterButton: View {
     @Environment(AppModel.self) private var appModel
     var size: CGFloat = 60
 
     var body: some View {
         Button {
-            if appModel.captureCountdown != nil {
-                appModel.cancelCapture()
-            } else {
-                appModel.startCapture()
-            }
+            appModel.startCapture()
         } label: {
             ZStack {
                 Circle()
                     .strokeBorder(.white.opacity(0.9), lineWidth: 3)
-                if let remaining = appModel.captureCountdown {
-                    Text("\(remaining)")
-                        .font(.title2.weight(.bold).monospacedDigit())
-                        .contentTransition(.numericText(countsDown: true))
-                } else if appModel.isCapturing {
+                if appModel.isCapturing {
                     ProgressView()
                 } else {
                     Circle()
@@ -237,13 +236,13 @@ struct ShutterButton: View {
             }
             .frame(width: size, height: size)
             .contentShape(Circle())
-            .animation(.snappy, value: appModel.captureCountdown)
+            .animation(.snappy, value: appModel.isCapturing)
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .disabled(appModel.captureCountdown == nil && !appModel.canCapture)
-        .accessibilityLabel(appModel.captureCountdown == nil ? "Take photo" : "Cancel photo timer")
-        .help(appModel.captureCountdown == nil ? "Take the photo after a 3-second timer" : "Cancel")
+        .disabled(!appModel.canCapture)
+        .accessibilityLabel("Take photo")
+        .help("Take the photo from the shot camera")
     }
 }
 

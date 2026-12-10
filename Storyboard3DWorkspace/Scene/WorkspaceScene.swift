@@ -14,9 +14,10 @@ import UIKit
 ///     - base content, scaled to the chosen size
 ///     - `objectsContainer`: raised to the base's top surface
 ///       - one entity per placed object, each independently movable
-///   - `backdrop`: a viewer-facing image plane, positioned by `ViewerFacingBackdropSystem`
+///   - `shotCameraRig`: the shot camera's model and guides. Outside the base, so it's never
+///     in a photo; it follows the set's space as the base moves and spins.
 ///
-/// `viewfinder` is separate: it's anchored to the viewer's head, so it's added to the
+/// `earpiece` is separate: it's anchored to the viewer's head, so it's added to the
 /// RealityView content on its own rather than under `root`.
 final class WorkspaceScene {
     static let selectionIndicatorName = "SelectionIndicator"
@@ -40,14 +41,8 @@ final class WorkspaceScene {
     private let moveGripPivot = Entity()
     private var baseDrag: (startPoint: SIMD3<Float>, startPosition: SIMD3<Float>, keepsHeight: Bool)?
     private var turntableDrag: (pointerAngle: Float, time: Date)?
-    let backdrop = ModelEntity()
-    /// A head-locked frame outlining exactly what a capture will include.
-    let viewfinder = AnchorEntity(.head)
-    private let viewfinderFrame = Entity()
-    /// A white sheet over the frame that blinks when the shutter fires.
-    private let viewfinderFlash = ModelEntity()
-    /// How far in front of the eyes the viewfinder frame is drawn.
-    static let viewfinderDistance: Float = 0.5
+    /// The independently placed shot camera, shown while composing a shot.
+    let shotCameraRig = ShotCameraRig()
     /// Ring, knobs, and toolbar anchor around the selected object.
     let handles = SelectionHandles()
     /// Floating name tags. Outside the base, so they're never in a capture.
@@ -165,17 +160,8 @@ final class WorkspaceScene {
         snapFootprint.isEnabled = false
         root.addChild(snapFootprint)
 
-        backdrop.name = "Backdrop"
-        backdrop.isEnabled = false
-        backdrop.components.set(ViewerFacingBackdropComponent(target: baseAnchor))
-        root.addChild(backdrop)
-
-        viewfinder.name = "Viewfinder"
-        viewfinder.isEnabled = false
-        viewfinder.addChild(viewfinderFrame)
-        viewfinderFlash.components.set(OpacityComponent(opacity: 0))
-        viewfinder.addChild(viewfinderFlash)
-        setViewfinder(lens: .standard, format: .widescreen)
+        shotCameraRig.attach(to: objectsContainer)
+        root.addChild(shotCameraRig.root)
 
         earpiece.name = "Earpiece"
         earpieceSpeaker.components.set(AmbientAudioComponent(gain: 0))
@@ -193,137 +179,46 @@ final class WorkspaceScene {
         eyelinesRoot.components[EyelineGuidesComponent.self]?.isOn = isVisible
     }
 
-    // MARK: Viewfinder
+    // MARK: Shot camera
 
-    func setViewfinderVisible(_ isVisible: Bool) {
-        viewfinder.isEnabled = isVisible
+    /// The shot camera's world-space pose, lens, and frame, for rendering.
+    func captureCamera(for shot: ShotCamera) -> CaptureCamera {
+        shot.captureCamera(setToWorld: objectsContainer.transformMatrix(relativeTo: nil))
     }
 
-
-    /// Half the frame's width and height, at `viewfinderDistance`.
-    static func viewfinderHalfSize(for lens: CaptureLens) -> SIMD2<Float> {
-        let distance = viewfinderDistance
-        return [distance * tan(lens.horizontalFOV / 2), distance * tan(lens.verticalFOV / 2)]
+    /// The set-space shot for a camera in the room, such as the viewer's head.
+    func shotCamera(fromWorld camera: CaptureCamera, format: FrameFormat) -> ShotCamera {
+        ShotCamera(world: camera, setToWorld: objectsContainer.transformMatrix(relativeTo: nil), format: format)
     }
 
-    /// Redraws the frame for the lens's field of view and the format's bars, like a
-    /// cinema camera's monitor: a crisp outline with corner marks, shaded matte bars,
-    /// rule-of-thirds guides inside the picture area, and a small center cross.
-    func setViewfinder(lens: CaptureLens, format: FrameFormat) {
-        viewfinderFrame.children.removeAll()
-        let distance = Self.viewfinderDistance
-        let half = Self.viewfinderHalfSize(for: lens)
-        let width = half.x * 2
-        let height = half.y * 2
-        let matte = height * format.matteFraction
-        let pillar = width * format.pillarFraction
-        let pictureHalfHeight = half.y - matte
-        let pictureHalfWidth = half.x - pillar
-
-        func material(_ color: UIColor, opacity: Float) -> UnlitMaterial {
-            var material = UnlitMaterial(color: color)
-            material.blending = .transparent(opacity: .init(floatLiteral: opacity))
-            return material
-        }
-        func bar(_ size: SIMD2<Float>, at position: SIMD2<Float>, _ material: UnlitMaterial, depth: Float = 0) {
-            let entity = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [material])
-            entity.position = [position.x, position.y, -distance - depth]
-            viewfinderFrame.addChild(entity)
-        }
-
-        // Outline.
-        let outline = material(.white, opacity: 0.55)
-        let line: Float = 0.0008
-        bar([width + line, line], at: [0, half.y], outline)
-        bar([width + line, line], at: [0, -half.y], outline)
-        bar([line, height + line], at: [-half.x, 0], outline)
-        bar([line, height + line], at: [half.x, 0], outline)
-
-        // Corner marks, bolder than the outline so the frame reads at a glance.
-        let corner = material(.white, opacity: 0.95)
-        let thick: Float = 0.0022
-        let reach = width * 0.06
-        for sx: Float in [-1, 1] {
-            for sy: Float in [-1, 1] {
-                bar([reach, thick], at: [sx * (half.x - reach / 2), sy * half.y], corner)
-                bar([thick, reach], at: [sx * half.x, sy * (half.y - reach / 2)], corner)
+    /// The middle of the set's visible objects, in the set's space: what the camera's distance
+    /// is measured from when nothing is selected. The base's center when it's empty.
+    func setSubjectCenter() -> SIMD3<Float> {
+        var bounds: BoundingBox?
+        for object in objects where object.isEnabled {
+            guard let own = Self.geometryBounds(of: object) else { continue }
+            let matrix = object.transform.matrix
+            var box = BoundingBox()
+            var first = true
+            for corner in 0..<8 {
+                let point = SIMD3(corner & 1 == 0 ? own.min.x : own.max.x, corner & 2 == 0 ? own.min.y : own.max.y,
+                                  corner & 4 == 0 ? own.min.z : own.max.z)
+                let moved = matrix * SIMD4(point, 1)
+                let p = SIMD3(moved.x, moved.y, moved.z)
+                box = first ? BoundingBox(min: p, max: p) : box.union(p)
+                first = false
             }
+            bounds = bounds.map { $0.union(box) } ?? box
         }
-
-        // Letterbox bars, shaded so the picture area stands out without hiding the scene.
-        if matte > 0 {
-            let shade = material(.black, opacity: 0.45)
-            bar([width, matte], at: [0, half.y - matte / 2], shade, depth: 0.0005)
-            bar([width, matte], at: [0, -half.y + matte / 2], shade, depth: 0.0005)
-            let edge = material(.white, opacity: 0.35)
-            bar([width, line], at: [0, pictureHalfHeight], edge)
-            bar([width, line], at: [0, -pictureHalfHeight], edge)
-        }
-        // Pillarbox bars for formats narrower than 16:9.
-        if pillar > 0 {
-            let shade = material(.black, opacity: 0.45)
-            bar([pillar, height], at: [half.x - pillar / 2, 0], shade, depth: 0.0005)
-            bar([pillar, height], at: [-half.x + pillar / 2, 0], shade, depth: 0.0005)
-            let edge = material(.white, opacity: 0.35)
-            bar([line, height], at: [pictureHalfWidth, 0], edge)
-            bar([line, height], at: [-pictureHalfWidth, 0], edge)
-        }
-
-        // Rule-of-thirds guides within the picture area.
-        let guide = material(.white, opacity: 0.18)
-        let hairline: Float = 0.0005
-        for third: Float in [-1, 1] {
-            bar([hairline, pictureHalfHeight * 2], at: [third * pictureHalfWidth / 3, 0], guide)
-            bar([pictureHalfWidth * 2, hairline], at: [0, third * pictureHalfHeight / 3], guide)
-        }
-
-        // Center cross.
-        let cross = material(.white, opacity: 0.6)
-        let arm = width * 0.018
-        bar([arm, hairline * 2], at: [0, 0], cross)
-        bar([hairline * 2, arm], at: [0, 0], cross)
-
-        viewfinderFlash.model = ModelComponent(mesh: .generatePlane(width: width, height: height),
-                                               materials: [UnlitMaterial(color: .white)])
-        viewfinderFlash.position = [0, 0, -distance + 0.001]
+        guard let bounds else { return [0, 0.03, 0] }
+        return bounds.center
     }
 
-    /// A quick white blink across the frame, like a camera's shutter.
-    func flashViewfinder() {
-        guard SceneFeedback.isEnabled else { return }
-        let fade = FromToByAnimation<Float>(from: 0.65, to: 0, duration: 0.4, timing: .easeOut, bindTarget: .opacity)
-        if let animation = try? AnimationResource.generate(with: fade) {
-            viewfinderFlash.playAnimation(animation)
-        }
-    }
-
-    /// The photo just taken appears in the frame, then shrinks and drops away out of view,
-    /// toward the panels, as if it's been filed into the storyboard.
-    func flyPhoto(_ image: CGImage, lens: CaptureLens) {
-        guard SceneFeedback.isEnabled,
-              let texture = try? TextureResource(image: image, options: .init(semantic: .color)) else { return }
-        let half = Self.viewfinderHalfSize(for: lens)
-        var material = UnlitMaterial()
-        material.color = .init(texture: .init(texture))
-        let card = ModelEntity(mesh: .generatePlane(width: half.x * 2, height: half.y * 2, cornerRadius: half.y * 0.04),
-                               materials: [material])
-        card.position = [0, 0, -Self.viewfinderDistance + 0.002]
-        viewfinder.addChild(card)
-
-        var landed = card.transform
-        landed.scale = SIMD3(repeating: 0.22)
-        landed.translation = [half.x * 0.35, -half.y * 1.6, -Self.viewfinderDistance + 0.06]
-        let fade = FromToByAnimation<Float>(from: 1, to: 0, duration: 0.25, timing: .easeIn,
-                                            bindTarget: .opacity, fillMode: .forwards, delay: 0.45)
-        Task { @MainActor [weak card] in
-            // Hold a beat in the frame so the picture registers.
-            try? await Task.sleep(for: .milliseconds(250))
-            guard let card else { return }
-            card.move(to: landed, relativeTo: card.parent, duration: 0.6, timingFunction: .easeIn)
-            if let animation = try? AnimationResource.generate(with: fade) { card.playAnimation(animation) }
-            try? await Task.sleep(for: .milliseconds(750))
-            card.removeFromParent()
-        }
+    /// The center of one object, in the set's space.
+    func subjectCenter(of id: ObjectID) -> SIMD3<Float>? {
+        guard let object = object(withID: id), let own = Self.geometryBounds(of: object) else { return nil }
+        let center = object.transform.matrix * SIMD4(own.center, 1)
+        return SIMD3(center.x, center.y, center.z)
     }
 
     // MARK: Lighting preview
@@ -475,8 +370,6 @@ final class WorkspaceScene {
         // The rim's markings keep their own size whatever the base's size.
         rim.build(radius: size / 2, height: height)
         objectsContainer.components.set(GravitySurfaceComponent(baseRadius: size / 2, baseHeight: height))
-        // The backdrop keeps to the base itself, about where a figure's middle is.
-        backdrop.components[ViewerFacingBackdropComponent.self]?.footprint = (size / 2, height + 0.08)
         moveGrip.position = [0, height * 0.45, size / 2 + 0.036]
     }
 
@@ -1112,44 +1005,6 @@ final class WorkspaceScene {
     private static func yaw(of orientation: simd_quatf) -> Float {
         let x = orientation.act([1, 0, 0])
         return atan2(-x.z, x.x)
-    }
-
-    // MARK: Backdrop
-
-    func setBackdropImage(_ image: CGImage) async throws {
-        let texture = try await TextureResource(image: image, withName: nil, options: .init(semantic: .color))
-
-        // Unlit and not tone-mapped, so the image shows its true colors like a printed backdrop.
-        var material = UnlitMaterial(applyPostProcessToneMap: false)
-        material.color = .init(texture: .init(texture))
-
-        let size = BackdropLayout.size(forAspect: Float(image.width) / Float(max(image.height, 1)))
-        backdrop.model = ModelComponent(mesh: .generatePlane(width: size.x, height: size.y), materials: [material])
-        if var layout = backdrop.components[ViewerFacingBackdropComponent.self] {
-            layout.lift = BackdropLayout.lift(forHeight: size.y)
-            backdrop.components.set(layout)
-        }
-        // Enabled means "has an image" (captures need it); whether it shows is its opacity.
-        backdrop.components.set(OpacityComponent(opacity: isBackdropShown ? 1 : 0))
-        backdrop.isEnabled = true
-    }
-
-    /// Whether the backdrop shows in the room. It stays enabled and keeps following the viewer
-    /// while hidden, so photos, re-shoots, and exports still frame against it.
-    private(set) var isBackdropShown = true
-
-    func setBackdropShown(_ isShown: Bool, animated: Bool) {
-        guard isShown != isBackdropShown else { return }
-        isBackdropShown = isShown
-        let target: Float = isShown ? 1 : 0
-        let current = backdrop.components[OpacityComponent.self]?.opacity ?? (isShown ? 0 : 1)
-        backdrop.components.set(OpacityComponent(opacity: target))
-        guard animated, SceneFeedback.isEnabled, backdrop.isEnabled else { return }
-        let fade = FromToByAnimation<Float>(from: current, to: target, duration: 0.25, timing: .easeInOut,
-                                            bindTarget: .opacity)
-        if let animation = try? AnimationResource.generate(with: fade) {
-            backdrop.playAnimation(animation)
-        }
     }
 }
 
