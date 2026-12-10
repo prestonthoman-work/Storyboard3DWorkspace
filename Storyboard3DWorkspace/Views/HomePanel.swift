@@ -534,7 +534,7 @@ struct ObjectLockButton: View {
             Label(isLocked ? "Unlock" : "Lock", systemImage: isLocked ? "lock.fill" : "lock.open")
                 .contentTransition(.symbolEffect(.replace))
         }
-        .labelStyle(showsTitle ? AnyLabelStyle(.titleAndIcon) : AnyLabelStyle(.iconOnly))
+        .labelStyle(TitleOrIconLabelStyle(showsTitle: showsTitle))
         .buttonBorderShape(showsTitle ? .capsule : .circle)
         .tint(isLocked ? .orange : nil)
         .help(isLocked ? "Unlock \(name) so it can be moved and edited" : "Lock \(name) so it can't be moved or edited by accident")
@@ -542,15 +542,18 @@ struct ObjectLockButton: View {
     }
 }
 
-/// Lets a label style be chosen at run time.
-struct AnyLabelStyle: LabelStyle {
-    private let make: (Configuration) -> AnyView
+/// Shows a label's title and icon, or just its icon, chosen at run time.
+/// Applies the built-in styles as modifiers so they read the real environment.
+struct TitleOrIconLabelStyle: LabelStyle {
+    let showsTitle: Bool
 
-    init<S: LabelStyle>(_ style: S) {
-        make = { AnyView(style.makeBody(configuration: $0)) }
+    func makeBody(configuration: Configuration) -> some View {
+        if showsTitle {
+            Label(configuration).labelStyle(.titleAndIcon)
+        } else {
+            Label(configuration).labelStyle(.iconOnly)
+        }
     }
-
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 // MARK: - Composing a shot
